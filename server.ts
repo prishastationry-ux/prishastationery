@@ -204,11 +204,39 @@ function writeStoreSettingsToDisk(settings: any): void {
 
 app.get('/api/settings', async (req, res) => {
   const diskSettings = readStoreSettingsFromDisk();
+  const { db } = getCloudDb();
+
   if (diskSettings) {
+    // If disk settings are missing custom logos, check Firestore once to see if cloud has them
+    if (db && (!diskSettings.leftLogoUrl || !diskSettings.rightLogoUrl)) {
+      try {
+        const snap = await getDoc(doc(db, 'store_data', 'storeSettings'));
+        if (snap.exists()) {
+          const cloudSettings = snap.data()?.data;
+          if (cloudSettings && typeof cloudSettings === 'object') {
+            let updated = false;
+            if (!diskSettings.leftLogoUrl && cloudSettings.leftLogoUrl) {
+              diskSettings.leftLogoUrl = cloudSettings.leftLogoUrl;
+              updated = true;
+            }
+            if (!diskSettings.rightLogoUrl && cloudSettings.rightLogoUrl) {
+              diskSettings.rightLogoUrl = cloudSettings.rightLogoUrl;
+              updated = true;
+            }
+            if (!diskSettings.bannerImageUrl && cloudSettings.bannerImageUrl) {
+              diskSettings.bannerImageUrl = cloudSettings.bannerImageUrl;
+              updated = true;
+            }
+            if (updated) {
+              writeStoreSettingsToDisk(diskSettings);
+            }
+          }
+        }
+      } catch (e) {}
+    }
     return res.json({ success: true, settings: diskSettings, source: 'server_disk' });
   }
 
-  const { db } = getCloudDb();
   if (!db) {
     return res.json({ success: false, settings: null, source: 'none' });
   }
@@ -229,12 +257,26 @@ app.post('/api/settings', (req, res) => {
   try {
     const { settings } = req.body || {};
     if (settings && typeof settings === 'object') {
-      writeStoreSettingsToDisk(settings);
+      const existing = readStoreSettingsFromDisk();
+      const merged = existing ? { ...existing, ...settings } : { ...settings };
+      const clearedAt = Number(merged.logosClearedAt) || 0;
+      const existingTs = Number(existing?.updatedAt) || 0;
+
+      // Never wipe valid existing disk logos with empty string unless explicitly cleared
+      if (existing && clearedAt <= existingTs) {
+        if (existing.leftLogoUrl && !merged.leftLogoUrl) merged.leftLogoUrl = existing.leftLogoUrl;
+        if (existing.rightLogoUrl && !merged.rightLogoUrl) merged.rightLogoUrl = existing.rightLogoUrl;
+      }
+
+      writeStoreSettingsToDisk(merged);
       const { db } = getCloudDb();
       if (db) {
-        setDoc(doc(db, 'store_data', 'storeSettings'), { data: settings, updatedAt: Date.now() }).catch(() => {});
+        const sizeBytes = JSON.stringify(merged).length;
+        if (sizeBytes <= 850000) {
+          setDoc(doc(db, 'store_data', 'storeSettings'), { data: merged, updatedAt: Date.now() }).catch(() => {});
+        }
       }
-      return res.json({ success: true, settings, message: 'Settings saved to server disk' });
+      return res.json({ success: true, settings: merged, message: 'Settings saved to server disk' });
     }
     res.status(400).json({ error: 'Invalid settings object' });
   } catch (err: any) {
@@ -242,23 +284,93 @@ app.post('/api/settings', (req, res) => {
   }
 });
 
+async function attachCloudShardedImages(db: any, products: any[]): Promise<{ products: any[]; hydrated: number }> {
+  if (!db || !Array.isArray(products) || products.length === 0) {
+    return { products, hydrated: 0 };
+  }
+  try {
+    const metaSnap = await getDoc(doc(db, 'store_data', 'product_images_meta'));
+    if (!metaSnap.exists()) return { products, hydrated: 0 };
+    const shardCount = Number(metaSnap.data()?.shardCount) || 0;
+    if (shardCount <= 0) return { products, hydrated: 0 };
+
+    const shardSnaps = await Promise.all(
+      Array.from({ length: shardCount }, (_, idx) =>
+        getDoc(doc(db, 'store_data', `product_images_${idx}`))
+      )
+    );
+
+    const imageMap: Record<string, any> = {};
+    for (const s of shardSnaps) {
+      if (s.exists() && s.data()?.images) {
+        Object.assign(imageMap, s.data()!.images);
+      }
+    }
+
+    let hydrated = 0;
+    const updated = products.map((p: any) => {
+      if (!p || !p.id) return p;
+      const rec = imageMap[p.id];
+      if (!rec) return p;
+      const hasLocalImg = typeof p.imageUrl === 'string' && p.imageUrl.length > 20 && !p.imageUrl.includes('[IDB_STORED]');
+      if (!hasLocalImg && rec.imageUrl) {
+        hydrated++;
+        return {
+          ...p,
+          imageUrl: rec.imageUrl,
+          ...(rec.galleryImages ? { galleryImages: rec.galleryImages } : {})
+        };
+      }
+      return p;
+    });
+    return { products: updated, hydrated };
+  } catch (e) {
+    return { products, hydrated: 0 };
+  }
+}
+
+function stripLargeDataUrisForMainDoc(products: any[]): any[] {
+  return products.map((p: any) => {
+    if (!p || typeof p !== 'object') return p;
+    const copy = { ...p };
+    if (typeof copy.imageUrl === 'string' && copy.imageUrl.startsWith('data:') && copy.imageUrl.length > 500) {
+      copy.imageUrl = '';
+    }
+    if (Array.isArray(copy.galleryImages)) {
+      copy.galleryImages = copy.galleryImages.filter((g: any) => typeof g === 'string' && !g.startsWith('data:'));
+    }
+    return copy;
+  });
+}
+
 app.get('/api/products', async (req, res) => {
-  // 1. Check if server disk has master products (bypasses Firestore quota limits)
+  const { db } = getCloudDb();
+
+  // 1. Check if server disk has master products
   const diskProducts = readMasterProductsFromDisk();
   if (diskProducts && diskProducts.length > 0) {
+    const missingImgs = diskProducts.every((p: any) => !p?.imageUrl || p.imageUrl.length < 20);
+    if (missingImgs && db) {
+      const { products: withImages, hydrated } = await attachCloudShardedImages(db, diskProducts);
+      if (hydrated > 0) {
+        writeMasterProductsToDisk(withImages);
+        return res.json({ success: true, count: withImages.length, products: withImages, source: 'server_disk_hydrated' });
+      }
+    }
     return res.json({ success: true, count: diskProducts.length, products: diskProducts, source: 'server_disk' });
   }
 
-  // 2. Fallback to Firestore
-  const { db } = getCloudDb();
+  // 2. Fallback to Firestore + sharded images
   if (!db) {
     return res.json({ success: true, count: 0, products: [], source: 'empty' });
   }
 
   try {
     const snap = await getDoc(doc(db, 'store_data', 'products'));
-    const products = snap.exists() ? snap.data()?.data || [] : [];
+    let products = snap.exists() ? snap.data()?.data || [] : [];
     if (products.length > 0) {
+      const { products: withImages } = await attachCloudShardedImages(db, products);
+      products = withImages;
       writeMasterProductsToDisk(products);
     }
     res.json({ success: true, count: products.length, products, source: 'firestore' });
@@ -272,25 +384,43 @@ app.post('/api/products/bulk', (req, res) => {
   try {
     const { products } = req.body || {};
     if (Array.isArray(products) && products.length > 0) {
+      const existingDisk = readMasterProductsFromDisk() || [];
+      const existingImgMap = new Map<string, { imageUrl?: string; galleryImages?: string[] }>();
+      existingDisk.forEach((ep: any) => {
+        if (ep && ep.id && typeof ep.imageUrl === 'string' && ep.imageUrl.length > 20 && !ep.imageUrl.includes('[IDB_STORED]')) {
+          existingImgMap.set(ep.id, { imageUrl: ep.imageUrl, galleryImages: ep.galleryImages });
+        }
+      });
+
+      // Preserve existing disk photos if incoming item has placeholder/empty imageUrl
+      const finalToDisk = products.map((p: any) => {
+        if (!p || !p.id) return p;
+        const incomingValid = typeof p.imageUrl === 'string' && p.imageUrl.length > 20 && !p.imageUrl.includes('[IDB_STORED]');
+        if (!incomingValid) {
+          const saved = existingImgMap.get(p.id);
+          if (saved?.imageUrl) {
+            return {
+              ...p,
+              imageUrl: saved.imageUrl,
+              ...(saved.galleryImages ? { galleryImages: saved.galleryImages } : {})
+            };
+          }
+        }
+        return p;
+      });
+
       // 1. Save FULL products WITH images to server disk
-      writeMasterProductsToDisk(products);
-      console.log(`✅ Saved ${products.length} master products to server disk (${MASTER_PRODUCTS_FILE})`);
+      writeMasterProductsToDisk(finalToDisk);
+      console.log(`✅ Saved ${finalToDisk.length} master products to server disk (${MASTER_PRODUCTS_FILE})`);
       
-      // 2. Try writing to Firestore in background with cleaned images if needed
+      // 2. Keep Firestore main products doc lean (<1MB) by stripping inline base64 URIs (client syncProductImagesToCloud handles sharded image docs)
       const { db } = getCloudDb();
       if (db) {
-        const firestoreCleanProducts = products.map((p: any) => {
-          if (!p || typeof p !== 'object') return p;
-          const copy = { ...p };
-          if (typeof copy.imageUrl === 'string' && copy.imageUrl.startsWith('data:') && copy.imageUrl.length > 500000) {
-            copy.imageUrl = ''; // only strip if extremely huge base64
-          }
-          return copy;
-        });
+        const firestoreCleanProducts = stripLargeDataUrisForMainDoc(finalToDisk);
         setDoc(doc(db, 'store_data', 'products'), { data: firestoreCleanProducts, updatedAt: Date.now() }).catch(() => {});
       }
 
-      return res.json({ success: true, count: products.length, message: 'Products saved permanently to server disk' });
+      return res.json({ success: true, count: finalToDisk.length, message: 'Products saved permanently to server disk' });
     }
     res.status(400).json({ error: 'Invalid products array' });
   } catch (err: any) {
@@ -315,10 +445,11 @@ app.post('/api/products', async (req, res) => {
 
   writeMasterProductsToDisk(currentProducts);
 
-  // Background cloud write if possible
+  // Background cloud write keeping main products doc under 1MB
   const { db } = getCloudDb();
   if (db) {
-    setDoc(doc(db, 'store_data', 'products'), { data: currentProducts, updatedAt: Date.now() }).catch(() => {});
+    const leanProducts = stripLargeDataUrisForMainDoc(currentProducts);
+    setDoc(doc(db, 'store_data', 'products'), { data: leanProducts, updatedAt: Date.now() }).catch(() => {});
   }
 
   res.json({ success: true, product: newProduct, count: currentProducts.length });

@@ -2,6 +2,12 @@ import { useState, useEffect, useRef } from 'react';
 import { doc, setDoc, getDoc, writeBatch } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { idbSet, idbGet } from '../lib/idbStore';
+import {
+  syncProductImagesToCloud,
+  syncStoreSettingsMediaToCloud,
+  hydrateStoreSettingsMediaFromCloud,
+  isValidImageStr
+} from '../lib/productImageSync';
 
 // Global Quota & Resource Exhaustion Backoff Tracker
 const QUOTA_EXHAUSTED_KEY = 'prisha_firestore_quota_exhausted_until';
@@ -61,7 +67,7 @@ export function handleQuotaError(err: any): void {
 export function sanitizeForFirestore(val: any, stripDataUris = false): any {
   if (val === undefined) return null;
   if (typeof val === 'string') {
-    if (val.startsWith('data:') && (stripDataUris || val.length > 500)) {
+    if (val.startsWith('data:') && (stripDataUris ? val.length > 500 : val.length > 500000)) {
       return '';
     }
     return val;
@@ -71,7 +77,7 @@ export function sanitizeForFirestore(val: any, stripDataUris = false): any {
   const result: Record<string, any> = {};
   for (const [k, v] of Object.entries(val)) {
     if (v !== undefined) {
-      if (typeof v === 'string' && v.startsWith('data:') && (stripDataUris || v.length > 500)) {
+      if (typeof v === 'string' && v.startsWith('data:') && (stripDataUris ? v.length > 500 : v.length > 500000)) {
         result[k] = '';
       } else {
         result[k] = sanitizeForFirestore(v, stripDataUris);
@@ -180,7 +186,21 @@ export async function executeBatchedFirestoreWrites(onSyncStatusChange?: (docNam
   for (const [docName, item] of docsToCommit) {
     delete pendingWrites[docName];
     try {
-      let sanitized = sanitizeForFirestore(compressForStorage(item.data), true);
+      let sanitized: any;
+
+      if (docName === 'storeSettings' && item.data && typeof item.data === 'object') {
+        // Keep core logos (leftLogoUrl, rightLogoUrl, bannerImageUrl, customQrUrl, signatureUrl) intact in Firestore!
+        // Only offload heavy slide/poster arrays if total size exceeds 700KB.
+        const preparedSettings = await syncStoreSettingsMediaToCloud(item.data);
+        sanitized = sanitizeForFirestore(preparedSettings, false);
+      } else {
+        // For products & other docs, keep text/metadata lean (<1MB) and sync product images to sharded docs
+        if ((docName === 'products' || docName === 'prof_products') && Array.isArray(item.data)) {
+          syncProductImagesToCloud(item.data).catch(() => {});
+        }
+        sanitized = sanitizeForFirestore(compressForStorage(item.data), true);
+      }
+
       let payloadStr = JSON.stringify(sanitized);
 
       // Strict Firestore 1MB (1,048,576 bytes) document size guard
@@ -194,6 +214,9 @@ export async function executeBatchedFirestoreWrites(onSyncStatusChange?: (docNam
             }
             return elem;
           });
+          payloadStr = JSON.stringify(sanitized);
+        } else if (docName === 'storeSettings') {
+          sanitized = sanitizeForFirestore(sanitized, true);
           payloadStr = JSON.stringify(sanitized);
         }
       }
@@ -306,48 +329,66 @@ export function useFirebaseSync<T>(docName: string, localKey: string, initialDat
 
   const isProducts = docName.includes('product') || docName === 'products';
   const isOrders = docName.includes('order');
+  const isSettings = docName === 'storeSettings';
+
+  // Track whether current state is ONLY an unedited initialData placeholder (e.g. fresh mobile device)
+  const isUsingInitialFallbackRef = useRef<boolean>(false);
 
   const [data, setData] = useState<T>(() => {
-    // 1. For products, check if there is a locked master product list
+    // 1. Check localStorage / backup first
+    let saved = typeof window !== 'undefined' ? (localStorage.getItem(localKey) || localStorage.getItem(localKey + '_backup')) : null;
+    let parsedSaved: any = null;
+    if (saved) {
+      try {
+        parsedSaved = JSON.parse(saved);
+      } catch (e) {}
+    }
+
+    // 2. For products, also check locked master list and pick the richer/newer valid copy
     if (isProducts && typeof window !== 'undefined') {
       try {
         const lockedRaw = localStorage.getItem('prisha_products_locked');
         if (lockedRaw) {
           const parsedLocked = JSON.parse(lockedRaw);
           if (Array.isArray(parsedLocked) && parsedLocked.length > 0) {
-            return parsedLocked as unknown as T;
+            const deletedIds = getDeletedIds(localKey);
+            const filteredLocked = parsedLocked.filter((item: any) => item && (!item.id || !deletedIds.has(item.id)));
+            if (!Array.isArray(parsedSaved) || filteredLocked.length > parsedSaved.length) {
+              isUsingInitialFallbackRef.current = false;
+              return filteredLocked as unknown as T;
+            }
           }
         }
       } catch (e) {}
     }
 
-    // 2. Normal localStorage / backup load
-    let saved = typeof window !== 'undefined' ? (localStorage.getItem(localKey) || localStorage.getItem(localKey + '_backup')) : null;
     let initialVal = initialData;
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        const cleaned = filterMockData(parsed, docName);
-        if (Array.isArray(cleaned)) {
-          // If this is orders, respect deleted IDs
-          if (isOrders) {
-            const deletedIds = getDeletedIds(localKey);
-            initialVal = cleaned.filter((item: any) => {
-              if (!item) return false;
-              if (item.id && deletedIds.has(item.id)) return false;
-              if (item.invoiceNo && deletedIds.has(item.invoiceNo)) return false;
-              return true;
-            }) as unknown as T;
-          } else {
-            // For products and all other collections: NEVER filter out saved products!
-            initialVal = cleaned as unknown as T;
-          }
-        } else if (cleaned !== undefined && cleaned !== null) {
-          initialVal = cleaned as T;
+    if (parsedSaved !== null && parsedSaved !== undefined) {
+      const cleaned = filterMockData(parsedSaved, docName);
+      if (Array.isArray(cleaned)) {
+        const deletedIds = getDeletedIds(localKey);
+        if (isOrders) {
+          initialVal = cleaned.filter((item: any) => {
+            if (!item) return false;
+            if (item.id && deletedIds.has(item.id)) return false;
+            if (item.invoiceNo && deletedIds.has(item.invoiceNo)) return false;
+            return true;
+          }) as unknown as T;
+        } else if (isProducts) {
+          initialVal = cleaned.filter((item: any) => item && (!item.id || !deletedIds.has(item.id))) as unknown as T;
+        } else {
+          initialVal = cleaned as unknown as T;
         }
-      } catch (e) {}
-    } else if (Array.isArray(initialData)) {
-      initialVal = initialData as unknown as T;
+        isUsingInitialFallbackRef.current = false;
+      } else if (cleaned !== undefined && cleaned !== null) {
+        initialVal = cleaned as T;
+        isUsingInitialFallbackRef.current = false;
+      }
+    } else {
+      isUsingInitialFallbackRef.current = true;
+      if (Array.isArray(initialData)) {
+        initialVal = initialData as unknown as T;
+      }
     }
     return initialVal;
   });
@@ -363,9 +404,23 @@ export function useFirebaseSync<T>(docName: string, localKey: string, initialDat
       idbGet<any>(localKey).then((idbVal) => {
         if (!isMounted || !idbVal) return;
         if (Array.isArray(idbVal)) {
-          const cleanedIdb = filterMockData(idbVal, docName);
+          const deletedIds = getDeletedIds(localKey);
+          const cleanedIdb = filterMockData(idbVal, docName).filter(
+            (item: any) => item && (!item.id || !deletedIds.has(item.id))
+          );
+          if (cleanedIdb.length === 0) return;
+
+          const wasFallback = isUsingInitialFallbackRef.current;
+          isUsingInitialFallbackRef.current = false;
+
           setData((prev) => {
-            if (Array.isArray(prev) && cleanedIdb.length > 0) {
+            if (Array.isArray(prev)) {
+              // If prev was only initialData fallback, replace cleanly with IndexedDB saved list
+              if (wasFallback) {
+                safeLocalStorageSet(localKey, cleanedIdb);
+                return cleanedIdb as unknown as T;
+              }
+
               const prevIdMap = new Map();
               prev.forEach((p: any) => { if (p && p.id) prevIdMap.set(p.id, p); });
 
@@ -373,14 +428,23 @@ export function useFirebaseSync<T>(docName: string, localKey: string, initialDat
               const restored = cleanedIdb.map((idbItem: any) => {
                 if (!idbItem || !idbItem.id) return idbItem;
                 const currentItem = prevIdMap.get(idbItem.id);
-                if (!currentItem) return idbItem;
+                if (!currentItem) {
+                  updated = true;
+                  return idbItem;
+                }
 
                 const curImg = currentItem.imageUrl || '';
                 const idbImg = idbItem.imageUrl || '';
 
                 if ((curImg.includes('[IDB_STORED]') || !curImg) && idbImg && !idbImg.includes('[IDB_STORED]')) {
                   updated = true;
-                  return { ...currentItem, imageUrl: idbImg, galleryImages: (idbItem.galleryImages && idbItem.galleryImages.length > 0) ? idbItem.galleryImages : currentItem.galleryImages };
+                  return {
+                    ...currentItem,
+                    imageUrl: idbImg,
+                    galleryImages: (idbItem.galleryImages && idbItem.galleryImages.length > 0)
+                      ? idbItem.galleryImages
+                      : currentItem.galleryImages
+                  };
                 }
                 return currentItem;
               });
@@ -398,11 +462,31 @@ export function useFirebaseSync<T>(docName: string, localKey: string, initialDat
             }
             return prev;
           });
+        } else if (isSettings && typeof idbVal === 'object' && idbVal !== null) {
+          isUsingInitialFallbackRef.current = false;
+          setData((prev: any) => {
+            if (!prev || typeof prev !== 'object') return idbVal as T;
+            const merged: any = { ...prev };
+            const logoFields = ['leftLogoUrl', 'rightLogoUrl', 'bannerImageUrl', 'customQrUrl', 'signatureUrl'];
+            let changed = false;
+
+            if ((idbVal.updatedAt || 0) > (prev.updatedAt || 0)) {
+              Object.assign(merged, idbVal);
+              changed = true;
+            }
+            for (const f of logoFields) {
+              if (!isValidImageStr(merged[f]) && isValidImageStr(idbVal[f])) {
+                merged[f] = idbVal[f];
+                changed = true;
+              }
+            }
+            return changed ? (merged as T) : prev;
+          });
         }
       }).catch(() => {});
     }
     return () => { isMounted = false; };
-  }, [localKey, docName, isProducts]);
+  }, [localKey, docName, isProducts, isSettings]);
 
   useEffect(() => {
     const docRef = doc(db, "store_data", docName);
@@ -419,49 +503,99 @@ export function useFirebaseSync<T>(docName: string, localKey: string, initialDat
         setLastSyncTime(Date.now());
         if (snapshot.exists()) {
           const snapData = snapshot.data();
-          const rawData = snapData?.data;
+          let rawData = snapData?.data;
           const cloudUpdatedAt = snapData?.updatedAt || 0;
+          const cloudDeletedIds: string[] = Array.isArray(snapData?.deletedIds) ? snapData.deletedIds : [];
+
+          if (cloudDeletedIds.length > 0) {
+            saveDeletedIds(localKey, new Set(cloudDeletedIds));
+          }
+
+          if (isSettings && rawData && typeof rawData === 'object') {
+            rawData = await hydrateStoreSettingsMediaFromCloud(rawData);
+          }
 
           if (rawData !== undefined && rawData !== null) {
             const rawCleaned = filterMockData(rawData, docName);
             setData((prevData) => {
               if (Array.isArray(rawCleaned) && Array.isArray(prevData)) {
-                const cleanedPrev = filterMockData(prevData, docName);
+                const deletedIds = getDeletedIds(localKey);
+                const filteredCloud = rawCleaned.filter((item: any) => {
+                  if (!item) return false;
+                  if (item.id && deletedIds.has(item.id)) return false;
+                  if (isOrders && item.invoiceNo && deletedIds.has(item.invoiceNo)) return false;
+                  return true;
+                });
+                const cleanedPrev = filterMockData(prevData, docName).filter((item: any) => {
+                  if (!item) return false;
+                  if (item.id && deletedIds.has(item.id)) return false;
+                  if (isOrders && item.invoiceNo && deletedIds.has(item.invoiceNo)) return false;
+                  return true;
+                });
 
-                // 1. ABSOLUTE PRODUCT SAFETY: Local products must NEVER be reduced or overwritten by cloud sync!
+                // 1. ABSOLUTE PRODUCT SAFETY: Never wipe real products, but NEVER re-add deleted INITIAL_PRODUCTS on fresh mobile devices!
                 if (isProducts) {
-                  // If local has items (e.g. 135 items), LOCAL ALWAYS WINS and is never reduced to 60!
+                  // If device only had initialData fallback and cloud has real products, adopt cloud cleanly!
+                  if (isUsingInitialFallbackRef.current && filteredCloud.length > 0) {
+                    isUsingInitialFallbackRef.current = false;
+                    safeLocalStorageSet(localKey, filteredCloud);
+                    safeLocalStorageSet(localKey + '_backup', filteredCloud);
+                    try {
+                      localStorage.setItem('prisha_products_locked', JSON.stringify(compressForStorage(filteredCloud)));
+                    } catch (e) {}
+                    idbSet(localKey, filteredCloud).catch(() => {});
+                    return filteredCloud as unknown as T;
+                  }
+
                   if (cleanedPrev.length > 0) {
+                    const cloudIdMap = new Map();
+                    filteredCloud.forEach((c: any) => { if (c && c.id) cloudIdMap.set(c.id, c); });
+
                     const localIdMap = new Map();
-                    cleanedPrev.forEach((p: any) => { if (p && p.id) localIdMap.set(p.id, p); });
-                    
-                    // Only add genuinely new items from cloud if they do not exist locally:
-                    const missingFromLocal = rawCleaned.filter((c: any) => c && c.id && !localIdMap.has(c.id));
-                    if (missingFromLocal.length === 0) {
-                      // Local items remain 100% sacred and unchanged!
-                      return cleanedPrev;
-                    }
-                    const safeResult = [...cleanedPrev, ...missingFromLocal];
+                    const mergedLocal = cleanedPrev.map((lp: any) => {
+                      if (!lp || !lp.id) return lp;
+                      localIdMap.set(lp.id, lp);
+                      const cp = cloudIdMap.get(lp.id);
+                      if (!cp) return lp;
+
+                      // Preserve local image if valid; otherwise adopt cloud image if valid
+                      const finalImg = isValidImageStr(lp.imageUrl)
+                        ? lp.imageUrl
+                        : (isValidImageStr(cp.imageUrl) ? cp.imageUrl : lp.imageUrl);
+                      const finalGallery = (Array.isArray(lp.galleryImages) && lp.galleryImages.some(isValidImageStr))
+                        ? lp.galleryImages
+                        : ((Array.isArray(cp.galleryImages) && cp.galleryImages.some(isValidImageStr)) ? cp.galleryImages : lp.galleryImages);
+
+                      return {
+                        ...lp,
+                        imageUrl: finalImg,
+                        ...(finalGallery ? { galleryImages: finalGallery } : {})
+                      };
+                    });
+
+                    // Add genuinely new items from cloud if they do not exist locally:
+                    const missingFromLocal = filteredCloud.filter((c: any) => c && c.id && !localIdMap.has(c.id));
+                    const safeResult = [...mergedLocal, ...missingFromLocal];
+
                     safeLocalStorageSet(localKey, safeResult);
                     safeLocalStorageSet(localKey + '_backup', safeResult);
                     idbSet(localKey, safeResult).catch(() => {});
                     return safeResult as unknown as T;
                   }
 
-                  // If local was completely empty, and only then, accept cloud data:
-                  safeLocalStorageSet(localKey, rawCleaned);
-                  safeLocalStorageSet(localKey + '_backup', rawCleaned);
-                  idbSet(localKey, rawCleaned).catch(() => {});
-                  return rawCleaned as unknown as T;
+                  // If local was completely empty, accept cloud data:
+                  isUsingInitialFallbackRef.current = false;
+                  safeLocalStorageSet(localKey, filteredCloud);
+                  safeLocalStorageSet(localKey + '_backup', filteredCloud);
+                  idbSet(localKey, filteredCloud).catch(() => {});
+                  return filteredCloud as unknown as T;
                 }
 
                 // 2. ORDER HANDLING: Respect deleted order IDs so deleted orders NEVER return
                 if (isOrders) {
-                  const deletedIds = getDeletedIds(localKey);
-                  const validCloud = rawCleaned.filter((o: any) => o && !deletedIds.has(o.id) && !deletedIds.has(o.invoiceNo));
-                  const cloudIds = new Set(validCloud.map((c: any) => c.id || c.invoiceNo));
-                  const localUnsynced = cleanedPrev.filter((l: any) => l && !deletedIds.has(l.id) && !deletedIds.has(l.invoiceNo) && !cloudIds.has(l.id || l.invoiceNo));
-                  const merged = [...validCloud, ...localUnsynced];
+                  const cloudIds = new Set(filteredCloud.map((c: any) => c.id || c.invoiceNo));
+                  const localUnsynced = cleanedPrev.filter((l: any) => l && !cloudIds.has(l.id || l.invoiceNo));
+                  const merged = [...filteredCloud, ...localUnsynced];
                   safeLocalStorageSet(localKey, merged);
                   safeLocalStorageSet(localKey + '_backup', merged);
                   idbSet(localKey, merged).catch(() => {});
@@ -473,11 +607,11 @@ export function useFirebaseSync<T>(docName: string, localKey: string, initialDat
                 cleanedPrev.forEach((item: any) => {
                   if (item && item.id) localMap.set(item.id, item);
                 });
-                const cloudIds = new Set(rawCleaned.map((c: any) => c && c.id));
+                const cloudIds = new Set(filteredCloud.map((c: any) => c && c.id));
                 const localUnsynced = cleanedPrev.filter((l: any) => l && l.id && !cloudIds.has(l.id));
 
                 const merged = [
-                  ...rawCleaned.map((c: any) => {
+                  ...filteredCloud.map((c: any) => {
                     if (!c || !c.id) return c;
                     const local = localMap.get(c.id);
                     if (!local) return c;
@@ -498,13 +632,42 @@ export function useFirebaseSync<T>(docName: string, localKey: string, initialDat
                 return merged as unknown as T;
               }
               
-              // For non-array objects (like settings)
+              // For non-array objects (like storeSettings): Protect logos & banners from accidental blank overwrites!
               if (typeof rawCleaned === 'object' && typeof prevData === 'object' && rawCleaned && prevData) {
-                const localTs = (prevData as any).updatedAt || 0;
-                const cloudTs = (rawCleaned as any).updatedAt || cloudUpdatedAt || 0;
-                if (localTs > cloudTs) return prevData;
+                const localObj: any = prevData;
+                const cloudObj: any = rawCleaned;
+                const localTs = localObj.updatedAt || 0;
+                const cloudTs = cloudObj.updatedAt || cloudUpdatedAt || 0;
+
+                const base = (isUsingInitialFallbackRef.current || cloudTs >= localTs)
+                  ? { ...localObj, ...cloudObj }
+                  : { ...cloudObj, ...localObj };
+
+                if (isSettings) {
+                  const mediaFields = ['leftLogoUrl', 'rightLogoUrl', 'bannerImageUrl', 'customQrUrl', 'signatureUrl'];
+                  for (const field of mediaFields) {
+                    const localHas = isValidImageStr(localObj[field]);
+                    const cloudHas = isValidImageStr(cloudObj[field]);
+                    if (cloudHas && (!localHas || isUsingInitialFallbackRef.current || cloudTs >= localTs)) {
+                      base[field] = cloudObj[field];
+                    } else if (localHas && !cloudHas) {
+                      // Never wipe a valid local logo with an empty string from cloud unless explicitly cleared later!
+                      const clearedAt = Number(cloudObj.logosClearedAt) || 0;
+                      if (clearedAt <= localTs) {
+                        base[field] = localObj[field];
+                      }
+                    }
+                  }
+                }
+
+                isUsingInitialFallbackRef.current = false;
+                safeLocalStorageSet(localKey, base);
+                safeLocalStorageSet(localKey + '_backup', base);
+                idbSet(localKey, base).catch(() => {});
+                return base as T;
               }
 
+              isUsingInitialFallbackRef.current = false;
               safeLocalStorageSet(localKey, rawCleaned);
               safeLocalStorageSet(localKey + '_backup', rawCleaned);
               idbSet(localKey, rawCleaned).catch(() => {});
@@ -531,11 +694,16 @@ export function useFirebaseSync<T>(docName: string, localKey: string, initialDat
       window.removeEventListener('focus', handleFocusOrVisible);
       window.removeEventListener('prisha_force_cloud_sync', handleFocusOrVisible);
     };
-  }, [docName, localKey, isProducts, isOrders]);
+  }, [docName, localKey, isProducts, isOrders, isSettings]);
 
   const setSyncData = (value: T | ((val: T) => T)) => {
+    isUsingInitialFallbackRef.current = false;
     setData((prev) => {
-      const next = typeof value === 'function' ? (value as any)(prev) : value;
+      const nextRaw = typeof value === 'function' ? (value as any)(prev) : value;
+      const next = (isSettings && nextRaw && typeof nextRaw === 'object' && !Array.isArray(nextRaw))
+        ? { ...nextRaw, updatedAt: Date.now() }
+        : nextRaw;
+
       // Force persistence to localStorage immediately with backup and IndexedDB
       safeLocalStorageSet(localKey, next);
       safeLocalStorageSet(localKey + '_backup', next);

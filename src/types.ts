@@ -274,6 +274,8 @@ export interface StoreSettings {
   autoMaintenanceEnabled?: boolean; // Automatic Afternoon (14:00-14:30) & Night (23:00-06:00) maintenance schedule
   maintenanceMessage?: string; // Custom maintenance notice displayed to customers
   maintenanceReopenTime?: string; // Reopening time string (e.g. "બપોરે ૨:૩૦ વાગ્યે" or "સવારે ૬:૦૦ વાગ્યે")
+  updatedAt?: number;
+  logosClearedAt?: number;
 }
 
 export interface RojmelEntry {

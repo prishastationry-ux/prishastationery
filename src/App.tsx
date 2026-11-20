@@ -111,6 +111,12 @@ import { collection, onSnapshot } from 'firebase/firestore';
 import { db } from './lib/firebase';
 import { getDefaultLeftLogoSvg, getDefaultRightLogoSvg } from './lib/invoiceUtils';
 import { detectHsnAndGst, HSN_SAC_DIRECTORY } from './lib/gstHsnMaster';
+import {
+  syncProductImagesToCloud,
+  fetchProductImagesFromCloud,
+  mergeProductImagesIntoList,
+  isValidImageStr
+} from './lib/productImageSync';
 
 export const STANDARD_PRODUCT_UNITS = [
   { id: 'નંગ', label: '📦 નંગ (Pcs)', short: 'નંગ' },
@@ -168,26 +174,59 @@ export default function App() {
 
   const updateStoreSettings = (updater: Partial<StoreSettings> | ((prev: StoreSettings) => StoreSettings)) => {
     setStoreSettings(prev => {
-      const next = typeof updater === 'function' ? updater(prev) : { ...prev, ...updater };
+      const rawNext = typeof updater === 'function' ? updater(prev) : { ...prev, ...updater };
+      const now = Date.now();
+      const logoFields: Array<keyof StoreSettings> = ['leftLogoUrl', 'rightLogoUrl', 'bannerImageUrl', 'customQrUrl', 'signatureUrl'];
+      let explicitlyCleared = false;
+      for (const f of logoFields) {
+        if (isValidImageStr(prev[f]) && rawNext[f] === '') {
+          explicitlyCleared = true;
+        }
+      }
+      const next: StoreSettings = {
+        ...rawNext,
+        updatedAt: now,
+        ...(explicitlyCleared ? { logosClearedAt: now } : {})
+      };
       saveSettingsToServer(next);
       return next;
     });
   };
 
-  // Sync store settings with Server Disk Storage every 10 seconds (preserve custom uploaded logos)
+  // Sync store settings with Server Disk Storage (only update when server actually has newer data or missing logos)
   useEffect(() => {
     const fetchSettings = () => {
       fetch('/api/settings')
         .then(res => res.json())
         .then(result => {
           if (result?.success && result.settings && typeof result.settings === 'object') {
+            const srv = result.settings as StoreSettings;
             setStoreSettings(prev => {
-              const merged = { ...prev, ...result.settings };
-              if (prev.leftLogoUrl && (!result.settings.leftLogoUrl || result.settings.leftLogoUrl === '')) {
-                merged.leftLogoUrl = prev.leftLogoUrl;
+              const prevTs = prev.updatedAt || 0;
+              const srvTs = srv.updatedAt || 0;
+              const logoFields: Array<keyof StoreSettings> = ['leftLogoUrl', 'rightLogoUrl', 'bannerImageUrl', 'customQrUrl', 'signatureUrl'];
+
+              let hasMissingMediaFromServer = false;
+              for (const f of logoFields) {
+                if (!isValidImageStr(prev[f]) && isValidImageStr(srv[f])) {
+                  hasMissingMediaFromServer = true;
+                }
               }
-              if (prev.rightLogoUrl && (!result.settings.rightLogoUrl || result.settings.rightLogoUrl === '')) {
-                merged.rightLogoUrl = prev.rightLogoUrl;
+
+              // Skip updating (and avoid triggering a redundant Firestore write!) if nothing meaningful is newer
+              if (!hasMissingMediaFromServer && srvTs <= prevTs) {
+                return prev;
+              }
+
+              const merged: StoreSettings = srvTs > prevTs ? { ...prev, ...srv } : { ...prev };
+              for (const f of logoFields) {
+                if (isValidImageStr(prev[f]) && !isValidImageStr(srv[f])) {
+                  if ((srv.logosClearedAt || 0) <= prevTs) {
+                    (merged as any)[f] = prev[f];
+                  }
+                } else if (!isValidImageStr(merged[f]) && isValidImageStr(srv[f])) {
+                  (merged as any)[f] = srv[f];
+                }
               }
               return merged;
             });
@@ -196,7 +235,7 @@ export default function App() {
         .catch(() => {});
     };
     fetchSettings();
-    const settingsInterval = setInterval(fetchSettings, 10000);
+    const settingsInterval = setInterval(fetchSettings, 60000);
     return () => clearInterval(settingsInterval);
   }, []);
 
@@ -365,12 +404,13 @@ export default function App() {
     safeLocalStorageSet('prisha_products_v4_backup', finalProducts);
     safeLocalStorageSet('prof_products', finalProducts);
     safeLocalStorageSet('prof_products_backup', finalProducts);
-    try {
-      localStorage.setItem('prisha_products_locked', JSON.stringify(finalProducts));
-    } catch (e) {}
+    safeLocalStorageSet('prisha_products_locked', finalProducts);
 
     idbSet('prisha_products_v4', finalProducts).catch(() => {});
     idbSet('prof_products', finalProducts).catch(() => {});
+
+    // Sync product images to sharded Firestore docs (so Mobile & Vercel always get all photos!)
+    syncProductImagesToCloud(finalProducts, true).catch(() => {});
 
     fetch('/api/products/bulk', {
       method: 'POST',
@@ -379,65 +419,117 @@ export default function App() {
     }).catch(() => {});
   };
 
-  // Automatically fetch master products from server disk storage once on mount
+  // Automatically fetch master products from server disk & hydrate sharded cloud product photos on mount
   useEffect(() => {
+    const INITIAL_IDS = new Set(INITIAL_PRODUCTS.map(p => p.id));
+
+    const hydrateAllPhotos = async () => {
+      try {
+        const { imageMap, totalImages } = await fetchProductImagesFromCloud();
+        if (totalImages > 0 && Object.keys(imageMap).length > 0) {
+          setPosItems(prev => {
+            const { updatedProducts, changedCount } = mergeProductImagesIntoList(prev, imageMap);
+            if (changedCount === 0) return prev;
+            safeLocalStorageSet('prisha_products_v4', updatedProducts);
+            safeLocalStorageSet('prisha_products_v4_backup', updatedProducts);
+            safeLocalStorageSet('prisha_products_locked', updatedProducts);
+            idbSet('prisha_products_v4', updatedProducts).catch(() => {});
+            return updatedProducts;
+          });
+          setProfessionalPosItems(prev => {
+            const { updatedProducts, changedCount } = mergeProductImagesIntoList(prev, imageMap);
+            if (changedCount === 0) return prev;
+            safeLocalStorageSet('prof_products', updatedProducts);
+            idbSet('prof_products', updatedProducts).catch(() => {});
+            return updatedProducts;
+          });
+        } else {
+          // If cloud shards have 0 images yet, but local storage/IndexedDB HAS images, push them to cloud automatically!
+          setPosItems(prev => {
+            const localWithImgs = prev.filter(p => p && isValidImageStr(p.imageUrl));
+            if (localWithImgs.length > 0) {
+              syncProductImagesToCloud(prev).catch(() => {});
+            }
+            return prev;
+          });
+        }
+      } catch (e) {}
+    };
+
     fetch('/api/products')
       .then(res => res.json())
       .then(result => {
         if (result?.success && Array.isArray(result.products) && result.products.length > 0) {
           const serverProds: ProductItem[] = result.products;
-          
-          setPosItems(prev => {
+          const serverIds = new Set(serverProds.map(s => s.id));
+          const deletedIds = getDeletedIds('prisha_products_v4');
+
+          // Mark any INITIAL_PRODUCTS missing from server master catalog as deleted so mobile never re-adds the 7 default services
+          if (serverProds.length >= 10) {
+            const missingDefaults = INITIAL_PRODUCTS
+              .map(p => p.id)
+              .filter(id => !serverIds.has(id));
+            if (missingDefaults.length > 0) {
+              saveDeletedIds('prisha_products_v4', new Set(missingDefaults));
+              saveDeletedIds('prof_products', new Set(missingDefaults));
+              missingDefaults.forEach(id => deletedIds.add(id));
+            }
+          }
+
+          const mergeFromServer = (prev: ProductItem[]) => {
             const localMap = new Map(prev.map(p => [p.id, p]));
             const merged = serverProds.map(sp => {
               const local = localMap.get(sp.id);
               if (local) {
+                const bestImg = isValidImageStr(local.imageUrl)
+                  ? local.imageUrl
+                  : (isValidImageStr(sp.imageUrl) ? sp.imageUrl : '');
+                const bestGallery = (Array.isArray(local.galleryImages) && local.galleryImages.some(isValidImageStr))
+                  ? local.galleryImages
+                  : sp.galleryImages;
                 return {
                   ...sp,
-                  imageUrl: local.imageUrl || sp.imageUrl,
+                  imageUrl: bestImg,
+                  ...(bestGallery ? { galleryImages: bestGallery } : {}),
                   stock: local.stock !== undefined ? local.stock : sp.stock,
                   price: local.price || sp.price
                 };
               }
               return sp;
             });
-            const serverIds = new Set(serverProds.map(s => s.id));
-            const localOnly = prev.filter(lp => lp && lp.id && !serverIds.has(lp.id));
-            const finalCombined = [...merged, ...localOnly];
 
+            // Never treat unedited INITIAL_PRODUCTS (like the 7 deleted services) as user-created localOnly items!
+            const localOnly = prev.filter(lp => {
+              if (!lp || !lp.id) return false;
+              if (serverIds.has(lp.id)) return false;
+              if (deletedIds.has(lp.id)) return false;
+              if (INITIAL_IDS.has(lp.id) && serverProds.length >= 10) return false;
+              return true;
+            });
+
+            const finalCombined = [...merged, ...localOnly];
+            return finalCombined;
+          };
+
+          setPosItems(prev => {
+            const finalCombined = mergeFromServer(prev);
             safeLocalStorageSet('prisha_products_v4', finalCombined);
             safeLocalStorageSet('prisha_products_v4_backup', finalCombined);
             safeLocalStorageSet('prof_products', finalCombined);
             safeLocalStorageSet('prof_products_backup', finalCombined);
-            try {
-              localStorage.setItem('prisha_products_locked', JSON.stringify(finalCombined));
-            } catch (e) {}
+            safeLocalStorageSet('prisha_products_locked', finalCombined);
             idbSet('prisha_products_v4', finalCombined).catch(() => {});
             idbSet('prof_products', finalCombined).catch(() => {});
             return finalCombined;
           });
 
-          setProfessionalPosItems(prev => {
-            const localMap = new Map(prev.map(p => [p.id, p]));
-            const merged = serverProds.map(sp => {
-              const local = localMap.get(sp.id);
-              if (local) {
-                return {
-                  ...sp,
-                  imageUrl: local.imageUrl || sp.imageUrl,
-                  stock: local.stock !== undefined ? local.stock : sp.stock,
-                  price: local.price || sp.price
-                };
-              }
-              return sp;
-            });
-            const serverIds = new Set(serverProds.map(s => s.id));
-            const localOnly = prev.filter(lp => lp && lp.id && !serverIds.has(lp.id));
-            return [...merged, ...localOnly];
-          });
+          setProfessionalPosItems(prev => mergeFromServer(prev));
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        hydrateAllPhotos();
+      });
   }, []);
 
   // Online Print Jobs & Customer Uploaded Documents
@@ -952,9 +1044,30 @@ export default function App() {
       if (mode === 'overwrite') {
         finalProducts = itemsWithTs;
       } else {
+        const importMap = new Map<string, ProductItem>();
+        itemsWithTs.forEach((it: ProductItem) => {
+          if (it && it.id) importMap.set(it.id, it);
+        });
+        const mergedExisting = currentPosItems.map(existing => {
+          const imp = importMap.get(existing.id);
+          if (!imp) return existing;
+          const bestImg = isValidImageStr(imp.imageUrl)
+            ? imp.imageUrl
+            : (isValidImageStr(existing.imageUrl) ? existing.imageUrl : '');
+          const bestGallery = (Array.isArray(imp.galleryImages) && imp.galleryImages.some(isValidImageStr))
+            ? imp.galleryImages
+            : existing.galleryImages;
+          return {
+            ...existing,
+            ...imp,
+            imageUrl: bestImg,
+            ...(bestGallery ? { galleryImages: bestGallery } : {}),
+            updatedAt: Date.now()
+          };
+        });
         const currentIds = new Set(currentPosItems.map(i => i.id));
-        const newItems = itemsWithTs.filter(i => !currentIds.has(i.id));
-        finalProducts = [...currentPosItems, ...newItems];
+        const newItems = itemsWithTs.filter((i: ProductItem) => !currentIds.has(i.id));
+        finalProducts = [...mergedExisting, ...newItems];
       }
 
       // Synchronously write directly into localStorage and IndexedDB
@@ -962,15 +1075,16 @@ export default function App() {
       safeLocalStorageSet('prisha_products_v4_backup', finalProducts);
       safeLocalStorageSet('prof_products', finalProducts);
       safeLocalStorageSet('prof_products_backup', finalProducts);
-      try {
-        localStorage.setItem('prisha_products_locked', JSON.stringify(finalProducts));
-      } catch (e) {}
+      safeLocalStorageSet('prisha_products_locked', finalProducts);
       idbSet('prisha_products_v4', finalProducts).catch(() => {});
       idbSet('prof_products', finalProducts).catch(() => {});
 
       // Directly update React state for both store modes
       setPosItems(finalProducts);
       setProfessionalPosItems(finalProducts);
+
+      // Push all product photos to Firestore shards immediately so Mobile & Vercel get them!
+      syncProductImagesToCloud(finalProducts, true).catch(() => {});
 
       // Send directly to server disk storage so Mobile & other devices get all items immediately
       fetch('/api/products/bulk', {
@@ -1031,7 +1145,16 @@ export default function App() {
       setProfessionalShopBills(data.shopBills);
     }
     if (data.storeSettings) {
-      setStoreSettings(prev => ({ ...prev, ...data.storeSettings }));
+      updateStoreSettings(prev => {
+        const merged = { ...prev, ...data.storeSettings };
+        const mediaFields: Array<keyof StoreSettings> = ['leftLogoUrl', 'rightLogoUrl', 'bannerImageUrl', 'customQrUrl', 'signatureUrl'];
+        for (const f of mediaFields) {
+          if (isValidImageStr(prev[f]) && !isValidImageStr(data.storeSettings[f])) {
+            (merged as any)[f] = prev[f];
+          }
+        }
+        return merged;
+      });
     }
 
     setPendingImportData(null);
@@ -3788,9 +3911,7 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     const next = !storeSettings.maintenanceEnabled;
-                    const nextSettings = { ...storeSettings, maintenanceEnabled: next };
-                    setStoreSettings(nextSettings);
-                    saveSettingsToServer(nextSettings);
+                    updateStoreSettings({ maintenanceEnabled: next });
                     showToast(next ? '🛠️ મેન્ટેનન્સ ચાલુ કર્યું (ગ્રાહક માટે પોર્ટલ બંધ)' : '✅ મેન્ટેનન્સ બંધ કર્યું (ગ્રાહક માટે પોર્ટલ લાઈવ ચાલુ)');
                   }}
                   className={`px-3.5 py-2 rounded-xl text-xs font-black shadow-md flex items-center gap-1.5 cursor-pointer border-2 transition-all ${
@@ -5121,10 +5242,7 @@ export default function App() {
           onClose={() => setShowSettingsModal(false)}
           settings={storeSettings}
           onSave={updatedSettings => {
-            setStoreSettings(prev => ({
-              ...prev,
-              ...updatedSettings
-            }));
+            updateStoreSettings(updatedSettings);
             showToast('✅ બિલ સેટિંગ્સ & કસ્ટમાઇઝેશન સાચવાઈ ગયું!');
           }}
           onUploadImage={handleImageFileUpload}
@@ -6452,10 +6570,7 @@ export default function App() {
           onClose={() => setShowBillSettingsModal(false)}
           settings={storeSettings}
           onSave={updatedSettings => {
-            setStoreSettings(prev => ({
-              ...prev,
-              ...updatedSettings
-            }));
+            updateStoreSettings(updatedSettings);
             showToast('✅ બિલ સેટિંગ્સ & કસ્ટમાઇઝેશન સાચવાઈ ગયું!');
           }}
           onUploadImage={handleImageFileUpload}
