@@ -94,8 +94,9 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { getItemReviewStats } from './utils/reviewHelper';
 import { RojmelEntry, KhataAccount, KhataTransaction } from './types';
-import { useFirebaseSync, isQuotaExhausted, handleQuotaError, getDeletedIds, saveDeletedIds, executeBatchedFirestoreWrites, forceCloudSyncAll, clearAllDeletedIds, safeLocalStorageSet } from './hooks/useFirebaseSync';
+import { useFirebaseSync, isQuotaExhausted, handleQuotaError, getDeletedIds, saveDeletedIds, executeBatchedFirestoreWrites, forceCloudSyncAll, clearAllDeletedIds, safeLocalStorageSet, mergeProductsByTimestamp } from './hooks/useFirebaseSync';
 import { idbSet } from './lib/idbStore';
+import { recordStockChanges } from './lib/stockLedger';
 import {
   deleteFileFromCloudStorage,
   downloadFileSafely,
@@ -382,8 +383,17 @@ export default function App() {
     return activeStoreMode === 'gst' ? setGstOrders : setOrders;
   };
 
-  // Master Persistence Engine: Ensures product additions, edits, deletes & stock changes are 100% saved across LocalStorage, IndexedDB, Server Disk and Cloud!
-  const persistProductChanges = (updatedProducts: ProductItem[], deletedId?: string) => {
+  // Safely POST product list to local/AI-Studio server disk (silently ignored on static hosts like Netlify/Vercel)
+  const safeJsonPostProductsBulk = (products: ProductItem[]) => {
+    fetch('/api/products/bulk', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ products })
+    }).catch(() => {});
+  };
+
+  // Master Persistence Engine: Ensures product additions, edits, deletes & stock changes are saved across LocalStorage, IndexedDB, Server Disk and Cloud!
+  const persistProductChanges = (updatedProducts: ProductItem[], deletedId?: string, forceSyncImages = false) => {
     const finalProducts = deletedId ? updatedProducts.filter(p => p && p.id !== deletedId) : updatedProducts;
 
     if (deletedId) {
@@ -409,14 +419,70 @@ export default function App() {
     idbSet('prisha_products_v4', finalProducts).catch(() => {});
     idbSet('prof_products', finalProducts).catch(() => {});
 
-    // Sync product images to sharded Firestore docs (so Mobile & Vercel always get all photos!)
-    syncProductImagesToCloud(finalProducts, true).catch(() => {});
+    // Sync product images to sharded Firestore docs (only force full upload when images change or on import)
+    syncProductImagesToCloud(finalProducts, forceSyncImages).catch(() => {});
 
-    fetch('/api/products/bulk', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ products: finalProducts })
-    }).catch(() => {});
+    safeJsonPostProductsBulk(finalProducts);
+  };
+
+  // Unified Inventory Update Helper: ALWAYS stamps updatedAt, logs real stock changes, and persists consistently across stores & cloud
+  const applyInventoryUpdate = (
+    updaterFn: (prev: ProductItem[]) => ProductItem[],
+    auditMeta?: { reason: string; refNo?: string }
+  ) => {
+    const nowTs = Date.now();
+    const prevSnapshot = currentPosItems;
+    const prevById = new Map(prevSnapshot.map(p => [p.id, p]));
+
+    const rawNext = updaterFn(prevSnapshot);
+    const changes: Array<{ productId: string; productName: string; oldStock: number | string; newStock: number | string; delta: number; reason: string; refNo?: string }> = [];
+
+    const nextList = rawNext.map(item => {
+      if (!item || !item.id) return item;
+      const old = prevById.get(item.id);
+      if (!old) return item;
+
+      const stockChanged = old.stock !== item.stock;
+      const anyChanged =
+        stockChanged ||
+        old.price !== item.price ||
+        old.mrp !== item.mrp ||
+        old.discountPercent !== item.discountPercent ||
+        old.costPrice !== item.costPrice ||
+        old.unit !== item.unit ||
+        old.bulkPricing !== item.bulkPricing;
+
+      if (stockChanged && auditMeta) {
+        const oldNum = typeof old.stock === 'number' ? old.stock : (Number(old.stock) || 0);
+        const newNum = typeof item.stock === 'number' ? item.stock : (Number(item.stock) || 0);
+        changes.push({
+          productId: item.id,
+          productName: item.nameGu || item.nameEn || item.id,
+          oldStock: old.stock,
+          newStock: item.stock,
+          delta: newNum - oldNum,
+          reason: auditMeta.reason,
+          refNo: auditMeta.refNo
+        });
+      }
+
+      if (anyChanged) {
+        return { ...item, updatedAt: nowTs };
+      }
+      return item;
+    });
+
+    if (changes.length > 0) {
+      recordStockChanges(changes);
+    }
+
+    if (activeStoreMode === 'gst') {
+      getActivePosSetter()(nextList);
+    } else {
+      setPosItems(nextList);
+      setProfessionalPosItems(nextList);
+      safeJsonPostProductsBulk(nextList);
+    }
   };
 
   // Automatically fetch master products from server disk & hydrate sharded cloud product photos on mount
@@ -457,7 +523,11 @@ export default function App() {
     };
 
     fetch('/api/products')
-      .then(res => res.json())
+      .then(res => {
+        const ct = res.headers.get('content-type') || '';
+        if (!res.ok || !ct.includes('application/json')) return null;
+        return res.json();
+      })
       .then(result => {
         if (result?.success && Array.isArray(result.products) && result.products.length > 0) {
           const serverProds: ProductItem[] = result.products;
@@ -477,38 +547,14 @@ export default function App() {
           }
 
           const mergeFromServer = (prev: ProductItem[]) => {
-            const localMap = new Map(prev.map(p => [p.id, p]));
-            const merged = serverProds.map(sp => {
-              const local = localMap.get(sp.id);
-              if (local) {
-                const bestImg = isValidImageStr(local.imageUrl)
-                  ? local.imageUrl
-                  : (isValidImageStr(sp.imageUrl) ? sp.imageUrl : '');
-                const bestGallery = (Array.isArray(local.galleryImages) && local.galleryImages.some(isValidImageStr))
-                  ? local.galleryImages
-                  : sp.galleryImages;
-                return {
-                  ...sp,
-                  imageUrl: bestImg,
-                  ...(bestGallery ? { galleryImages: bestGallery } : {}),
-                  stock: local.stock !== undefined ? local.stock : sp.stock,
-                  price: local.price || sp.price
-                };
-              }
-              return sp;
-            });
-
-            // Never treat unedited INITIAL_PRODUCTS (like the 7 deleted services) as user-created localOnly items!
-            const localOnly = prev.filter(lp => {
+            const cleanPrev = prev.filter(lp => {
               if (!lp || !lp.id) return false;
-              if (serverIds.has(lp.id)) return false;
               if (deletedIds.has(lp.id)) return false;
-              if (INITIAL_IDS.has(lp.id) && serverProds.length >= 10) return false;
+              if (!serverIds.has(lp.id) && INITIAL_IDS.has(lp.id) && serverProds.length >= 10) return false;
               return true;
             });
-
-            const finalCombined = [...merged, ...localOnly];
-            return finalCombined;
+            const { merged } = mergeProductsByTimestamp(cleanPrev, serverProds, deletedIds);
+            return merged as ProductItem[];
           };
 
           setPosItems(prev => {
@@ -518,8 +564,6 @@ export default function App() {
             safeLocalStorageSet('prof_products', finalCombined);
             safeLocalStorageSet('prof_products_backup', finalCombined);
             safeLocalStorageSet('prisha_products_locked', finalCombined);
-            idbSet('prisha_products_v4', finalCombined).catch(() => {});
-            idbSet('prof_products', finalCombined).catch(() => {});
             return finalCombined;
           });
 
@@ -1212,7 +1256,7 @@ export default function App() {
         return item;
       });
 
-    getActivePosSetter()(updateFn);
+    applyInventoryUpdate(updateFn, { reason: 'એડમિન (+1/-1)' });
 
     if (delta < 0) {
       const it = currentPosItems.find(p => p.id === itemId);
@@ -1347,7 +1391,7 @@ export default function App() {
     };
 
     const updatedList = [newItem, ...currentPosItems];
-    persistProductChanges(updatedList);
+    persistProductChanges(updatedList, undefined, Boolean(newItem.imageUrl));
     showToast(`✅ નવી પ્રોડક્ટ ઉમેરાઈ ગઈ: ${newItem.nameGu} (${newItem.unit})`);
 
     setNewProdName('');
@@ -1427,8 +1471,22 @@ export default function App() {
         updatedAt: Date.now()
       };
 
+      const prevItem = currentPosItems.find(p => p.id === updatedItem.id);
+      if (prevItem && prevItem.stock !== updatedItem.stock) {
+        const oldNum = typeof prevItem.stock === 'number' ? prevItem.stock : (Number(prevItem.stock) || 0);
+        const newNum = typeof updatedItem.stock === 'number' ? updatedItem.stock : (Number(updatedItem.stock) || 0);
+        recordStockChanges([{
+          productId: updatedItem.id,
+          productName: updatedItem.nameGu || updatedItem.nameEn || updatedItem.id,
+          oldStock: prevItem.stock,
+          newStock: updatedItem.stock,
+          delta: newNum - oldNum,
+          reason: 'એડમિન એડિટ મોડલ'
+        }]);
+      }
+      const imageChanged = Boolean(prevItem?.imageUrl !== updatedItem.imageUrl);
       const updatedList = currentPosItems.map(p => (p.id === updatedItem.id ? updatedItem : p));
-      persistProductChanges(updatedList);
+      persistProductChanges(updatedList, undefined, imageChanged);
       showToast(`✏️ "${updatedItem.nameGu}" (${updatedItem.unit}) સેવ થઈ ગયું!`);
       setEditingItem(null);
     }
@@ -1618,15 +1676,17 @@ export default function App() {
     const totalAmount = orderDetails.total !== undefined ? orderDetails.total : Math.max(0, subtotal + deliveryCharge + platformFee + packingCharge + otherFee - discountAmount);
     const totalProfit = cart.reduce((sum, item) => sum + (Math.max(0, item.product.price - item.product.costPrice) * item.quantity), 0);
 
-    // Deduct stock
-    getActivePosSetter()(prev =>
-      prev.map(p => {
-        const inC = cart.find(c => c.product.id === p.id);
-        if (inC && typeof p.stock === 'number') {
-          return { ...p, stock: Math.max(0, p.stock - inC.quantity), updatedAt: Date.now() };
-        }
-        return p;
-      })
+    // Deduct stock with updatedAt & audit log
+    applyInventoryUpdate(
+      prev =>
+        prev.map(p => {
+          const inC = cart.find(c => c.product.id === p.id);
+          if (inC && typeof p.stock === 'number') {
+            return { ...p, stock: Math.max(0, p.stock - inC.quantity), updatedAt: Date.now() };
+          }
+          return p;
+        }),
+      { reason: 'ઓનલાઇન બિલ', refNo: orderId }
     );
 
     // Collect ALL attached files across all cart items (including PVC front & back, multi-file print jobs, etc.)
@@ -1892,15 +1952,17 @@ export default function App() {
       const ord: OrderRecord = record.data;
       getActiveOrdersSetter()(prev => [ord, ...prev.filter(o => o.id !== ord.id)]);
       
-      // Re-deduct stock for the restored order
-      getActivePosSetter()(prev =>
-        prev.map(p => {
-          const matched = ord.items.find(i => i.name === p.nameGu || i.name === p.nameEn);
-          if (matched && typeof p.stock === 'number') {
-            return { ...p, stock: Math.max(0, p.stock - matched.qty), updatedAt: Date.now() };
-          }
-          return p;
-        })
+      // Re-deduct stock for the restored order with audit log
+      applyInventoryUpdate(
+        prev =>
+          prev.map(p => {
+            const matched = ord.items.find(i => i.productId === p.id || i.name === p.nameGu || i.name === p.nameEn);
+            if (matched && typeof p.stock === 'number') {
+              return { ...p, stock: Math.max(0, p.stock - matched.qty), updatedAt: Date.now() };
+            }
+            return p;
+          }),
+        { reason: 'બિલ રીસ્ટોર', refNo: ord.invoiceNo }
       );
 
       getActiveStatsSetter()(s => ({
@@ -2019,17 +2081,19 @@ export default function App() {
     } else if (type === 'order') {
       const orderToDelete: OrderRecord = data || currentOrders.find(o => o.id === id);
       if (orderToDelete) {
-        // Restore inventory stock for all items in the deleted order
-        getActivePosSetter()(prev =>
-          prev.map(p => {
-            const matchedItem = orderToDelete.items.find(
-              it => it.productId === p.id || it.name === p.nameGu || it.name === p.nameEn
-            );
-            if (matchedItem && typeof p.stock === 'number') {
-              return { ...p, stock: p.stock + matchedItem.qty, updatedAt: Date.now() };
-            }
-            return p;
-          })
+        // Restore inventory stock for all items in the deleted order with audit log
+        applyInventoryUpdate(
+          prev =>
+            prev.map(p => {
+              const matchedItem = orderToDelete.items.find(
+                it => it.productId === p.id || it.name === p.nameGu || it.name === p.nameEn
+              );
+              if (matchedItem && typeof p.stock === 'number') {
+                return { ...p, stock: p.stock + matchedItem.qty, updatedAt: Date.now() };
+              }
+              return p;
+            }),
+          { reason: 'બિલ ડિલીટ રીસ્ટોક', refNo: orderToDelete.invoiceNo }
         );
         
         // calculate profit to deduct
@@ -2270,17 +2334,15 @@ export default function App() {
 
   const handleDirectStockUpdate = (productId: string, newStockVal: string) => {
     const parsed = Number(newStockVal);
-    const validStock = isNaN(parsed) ? 0 : Math.max(0, parsed);
-    getActivePosSetter()(prev =>
-      prev.map(p => {
-        if (p.id === productId) {
-          return {
-            ...p,
-            stock: validStock
-          };
-        }
-        return p;
-      })
+    if (newStockVal.trim() === '' || isNaN(parsed)) return;
+    const validStock = Math.max(0, parsed);
+    const existing = currentPosItems.find(p => p.id === productId);
+    if (existing && Number(existing.stock) === validStock) return;
+
+    applyInventoryUpdate(
+      prev =>
+        prev.map(p => (p.id === productId ? { ...p, stock: validStock, updatedAt: Date.now() } : p)),
+      { reason: 'એડમિન ડાયરેક્ટ અપડેટ' }
     );
     showToast(`✅ સ્ટોક અપડેટ થયો (${validStock})`);
   };
@@ -2539,15 +2601,17 @@ export default function App() {
       return sum + (item.price * item.qty * 0.1); // Fallback 10% profit if custom item
     }, 0);
 
-    // Deduct stock for inventory products
-    getActivePosSetter()(prev =>
-      prev.map(p => {
-        const inB = billItems.find(b => b.productId === p.id || b.name === p.nameGu || b.name === p.nameEn);
-        if (inB && typeof p.stock === 'number') {
-          return { ...p, stock: Math.max(0, p.stock - inB.qty), updatedAt: Date.now() };
-        }
-        return p;
-      })
+    // Deduct stock for inventory products with updatedAt & audit log
+    applyInventoryUpdate(
+      prev =>
+        prev.map(p => {
+          const inB = billItems.find(b => b.productId === p.id || b.name === p.nameGu || b.name === p.nameEn);
+          if (inB && typeof p.stock === 'number') {
+            return { ...p, stock: Math.max(0, p.stock - inB.qty), updatedAt: Date.now() };
+          }
+          return p;
+        }),
+      { reason: 'કાઉન્ટર બિલ', refNo: orderId }
     );
 
     const inv: OrderRecord = {
@@ -5104,7 +5168,7 @@ export default function App() {
                           value={item.bulkPricing || ''}
                           onChange={e => {
                             const val = e.target.value;
-                            getActivePosSetter()(prev => prev.map(p => p.id === item.id ? { ...p, bulkPricing: val || undefined } : p));
+                            getActivePosSetter()(prev => prev.map(p => p.id === item.id ? { ...p, bulkPricing: val || undefined, updatedAt: Date.now() } : p));
                           }}
                           placeholder="5 નંગ: ₹..."
                           className="w-24 font-bold text-[10px] py-1 border border-transparent hover:border-neutral-300 focus:border-blue-500 outline-none bg-transparent"
@@ -7319,9 +7383,15 @@ export default function App() {
         isOpen={showStockPopupModal}
         onClose={() => setShowStockPopupModal(false)}
         products={currentPosItems}
+        orders={currentOrders}
         onUpdateStock={(id, newStock) => {
-          getActivePosSetter()(prev => prev.map(p => p.id === id ? { ...p, stock: newStock } : p));
-          showToast('✅ સ્ટોક સફળતાપૂર્વક અપડેટ થયો');
+          const existing = currentPosItems.find(p => p.id === id);
+          if (existing && Number(existing.stock) === newStock) return;
+          applyInventoryUpdate(
+            prev => prev.map(p => p.id === id ? { ...p, stock: newStock, updatedAt: Date.now() } : p),
+            { reason: 'સ્ટોક પોપઅપ અપડેટ' }
+          );
+          showToast(`✅ સ્ટોક સફળતાપૂર્વક અપડેટ થયો (${newStock})`);
         }}
         showToast={showToast}
         storeSettings={storeSettings}

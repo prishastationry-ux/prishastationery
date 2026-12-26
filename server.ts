@@ -385,28 +385,39 @@ app.post('/api/products/bulk', (req, res) => {
     const { products } = req.body || {};
     if (Array.isArray(products) && products.length > 0) {
       const existingDisk = readMasterProductsFromDisk() || [];
-      const existingImgMap = new Map<string, { imageUrl?: string; galleryImages?: string[] }>();
+      const existingMap = new Map<string, any>();
       existingDisk.forEach((ep: any) => {
-        if (ep && ep.id && typeof ep.imageUrl === 'string' && ep.imageUrl.length > 20 && !ep.imageUrl.includes('[IDB_STORED]')) {
-          existingImgMap.set(ep.id, { imageUrl: ep.imageUrl, galleryImages: ep.galleryImages });
-        }
+        if (ep && ep.id) existingMap.set(ep.id, ep);
       });
 
-      // Preserve existing disk photos if incoming item has placeholder/empty imageUrl
+      // Merge per item by updatedAt so stale clients never revert newer stock/prices,
+      // while ALWAYS preserving valid existing disk photos when incoming item is lean/stripped.
       const finalToDisk = products.map((p: any) => {
         if (!p || !p.id) return p;
-        const incomingValid = typeof p.imageUrl === 'string' && p.imageUrl.length > 20 && !p.imageUrl.includes('[IDB_STORED]');
-        if (!incomingValid) {
-          const saved = existingImgMap.get(p.id);
-          if (saved?.imageUrl) {
-            return {
-              ...p,
-              imageUrl: saved.imageUrl,
-              ...(saved.galleryImages ? { galleryImages: saved.galleryImages } : {})
-            };
-          }
-        }
-        return p;
+        const diskItem = existingMap.get(p.id);
+        if (!diskItem) return p;
+
+        const diskTs = Number(diskItem.updatedAt) || 0;
+        const incomingTs = Number(p.updatedAt) || 0;
+        const incomingImgValid = typeof p.imageUrl === 'string' && p.imageUrl.length > 20 && !p.imageUrl.includes('[IDB_STORED]');
+        const diskImgValid = typeof diskItem.imageUrl === 'string' && diskItem.imageUrl.length > 20 && !diskItem.imageUrl.includes('[IDB_STORED]');
+
+        const winner = diskTs > incomingTs ? diskItem : p;
+        const loser = diskTs > incomingTs ? p : diskItem;
+
+        const finalImg = incomingImgValid && diskTs <= incomingTs
+          ? p.imageUrl
+          : (diskImgValid ? diskItem.imageUrl : (winner.imageUrl || loser.imageUrl || ''));
+        const finalGallery = Array.isArray(winner.galleryImages) && winner.galleryImages.length > 0
+          ? winner.galleryImages
+          : (Array.isArray(loser.galleryImages) && loser.galleryImages.length > 0 ? loser.galleryImages : undefined);
+
+        return {
+          ...loser,
+          ...winner,
+          imageUrl: finalImg,
+          ...(finalGallery ? { galleryImages: finalGallery } : {})
+        };
       });
 
       // 1. Save FULL products WITH images to server disk
