@@ -309,8 +309,8 @@ export async function executeBatchedFirestoreWrites(onSyncStatusChange?: (docNam
         const preparedSettings = await syncStoreSettingsMediaToCloud(item.data);
         sanitized = sanitizeForFirestore(preparedSettings, false);
       } else {
-        // For products & other docs, keep text/metadata lean (<1MB). Image shards only upload if signature changed (force=false).
-        if ((docName === 'products' || docName === 'prof_products') && Array.isArray(item.data)) {
+        // Only the main General store owns the shared sharded product_images_* docs so other stores cannot overwrite them
+        if (docName === 'products' && Array.isArray(item.data)) {
           syncProductImagesToCloud(item.data, false).catch(() => {});
         }
         sanitized = sanitizeForFirestore(compressForStorage(item.data), true);
@@ -459,6 +459,7 @@ export function useFirebaseSync<T>(docName: string, localKey: string, initialDat
   const isProducts = docName.includes('product') || docName === 'products';
   const isOrders = docName.includes('order');
   const isSettings = docName === 'storeSettings';
+  const lockedKey = `${localKey}_locked`;
 
   // Track whether current state is ONLY an unedited initialData placeholder (e.g. fresh mobile device)
   const isUsingInitialFallbackRef = useRef<boolean>(false);
@@ -478,7 +479,10 @@ export function useFirebaseSync<T>(docName: string, localKey: string, initialDat
       const deletedIds = getDeletedIds(localKey);
       let parsedLocked: any = null;
       try {
-        const lockedRaw = localStorage.getItem('prisha_products_locked');
+        // Strictly read THIS store's own locked key; only General store falls back to legacy 'prisha_products_locked'
+        const lockedRaw =
+          localStorage.getItem(lockedKey) ||
+          (localKey === 'prisha_products_v4' ? localStorage.getItem('prisha_products_locked') : null);
         if (lockedRaw) {
           const pl = JSON.parse(lockedRaw);
           if (Array.isArray(pl) && pl.length > 0) parsedLocked = pl;
@@ -566,7 +570,7 @@ export function useFirebaseSync<T>(docName: string, localKey: string, initialDat
                 const { merged, changed } = mergeProductsByTimestamp(prev, cleanedIdb, deletedIds);
                 if (changed) {
                   safeLocalStorageSet(localKey, merged);
-                  safeLocalStorageSet('prisha_products_locked', merged);
+                  safeLocalStorageSet(lockedKey, merged);
                   dataRef.current = merged as unknown as T;
                   return merged as unknown as T;
                 }
@@ -678,7 +682,7 @@ export function useFirebaseSync<T>(docName: string, localKey: string, initialDat
               isUsingInitialFallbackRef.current = false;
               safeLocalStorageSet(localKey, filteredCloud);
               safeLocalStorageSet(localKey + '_backup', filteredCloud);
-              safeLocalStorageSet('prisha_products_locked', filteredCloud);
+              safeLocalStorageSet(lockedKey, filteredCloud);
               dataRef.current = filteredCloud as unknown as T;
               return filteredCloud as unknown as T;
             }
@@ -688,7 +692,7 @@ export function useFirebaseSync<T>(docName: string, localKey: string, initialDat
               if (!changed) return prevData;
               safeLocalStorageSet(localKey, safeResult);
               safeLocalStorageSet(localKey + '_backup', safeResult);
-              safeLocalStorageSet('prisha_products_locked', safeResult);
+              safeLocalStorageSet(lockedKey, safeResult);
               dataRef.current = safeResult as unknown as T;
               return safeResult as unknown as T;
             }
@@ -696,16 +700,25 @@ export function useFirebaseSync<T>(docName: string, localKey: string, initialDat
             isUsingInitialFallbackRef.current = false;
             safeLocalStorageSet(localKey, filteredCloud);
             safeLocalStorageSet(localKey + '_backup', filteredCloud);
-            safeLocalStorageSet('prisha_products_locked', filteredCloud);
+            safeLocalStorageSet(lockedKey, filteredCloud);
             dataRef.current = filteredCloud as unknown as T;
             return filteredCloud as unknown as T;
           }
 
-          // 2. ORDER HANDLING: Respect deleted order IDs so deleted orders NEVER return
+          // 2. ORDER HANDLING: Respect deleted order IDs and skip no-op updates (safe for live onSnapshot!)
           if (isOrders) {
             const cloudIds = new Set(filteredCloud.map((c: any) => c.id || c.invoiceNo));
             const localUnsynced = cleanedPrev.filter((l: any) => l && !cloudIds.has(l.id || l.invoiceNo));
             const merged = [...filteredCloud, ...localUnsynced];
+
+            const orderSig = (arr: any[]) =>
+              arr
+                .map(o => `${o?.id || o?.invoiceNo}:${o?.orderStatus || ''}:${o?.paymentStatus || ''}:${o?.total || 0}:${o?.timestamp || o?.updatedAt || 0}`)
+                .join('|');
+            if (orderSig(merged) === orderSig(cleanedPrev)) {
+              return prevData;
+            }
+
             safeLocalStorageSet(localKey, merged);
             safeLocalStorageSet(localKey + '_backup', merged);
             dataRef.current = merged as unknown as T;
@@ -802,10 +815,11 @@ export function useFirebaseSync<T>(docName: string, localKey: string, initialDat
       }
     };
 
-    // Real-time live listener for products so Vercel, Netlify, PC & Mobile stay synchronized within ~1s
-    let unsubscribeProducts: (() => void) | null = null;
-    if (isProducts && !isQuotaExhausted()) {
-      unsubscribeProducts = onSnapshot(
+    // Real-time live listener for BOTH products & orders so stock and new online orders appear instantly (~1s) across PC, Mobile, Vercel & Netlify
+    const useLiveListener = isProducts || isOrders;
+    let unsubscribeLive: (() => void) | null = null;
+    if (useLiveListener && !isQuotaExhausted()) {
+      unsubscribeLive = onSnapshot(
         docRef,
         (snapshot) => {
           setLastSyncTime(Date.now());
@@ -822,14 +836,14 @@ export function useFirebaseSync<T>(docName: string, localKey: string, initialDat
       syncDocFromCloud();
     }
 
-    // Non-product collections poll every 120s; products rely on live onSnapshot + manual/focus sync
-    const pollInterval = isProducts ? null : setInterval(syncDocFromCloud, 120 * 1000);
+    // Other collections poll every 120s; products & orders rely on live onSnapshot + manual/focus sync
+    const pollInterval = useLiveListener ? null : setInterval(syncDocFromCloud, 120 * 1000);
     const handleFocusOrVisible = () => syncDocFromCloud();
     window.addEventListener('focus', handleFocusOrVisible);
     window.addEventListener('prisha_force_cloud_sync', handleFocusOrVisible);
 
     return () => {
-      if (unsubscribeProducts) unsubscribeProducts();
+      if (unsubscribeLive) unsubscribeLive();
       if (pollInterval) clearInterval(pollInterval);
       window.removeEventListener('focus', handleFocusOrVisible);
       window.removeEventListener('prisha_force_cloud_sync', handleFocusOrVisible);
@@ -852,7 +866,7 @@ export function useFirebaseSync<T>(docName: string, localKey: string, initialDat
     safeLocalStorageSet(localKey + '_backup', next);
 
     if (isProducts && Array.isArray(next)) {
-      safeLocalStorageSet('prisha_products_locked', next);
+      safeLocalStorageSet(lockedKey, next);
     }
 
     const onStatusChange = (dName: string, writing: boolean) => {

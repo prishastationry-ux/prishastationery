@@ -5,6 +5,7 @@ import {
   buildBillStockAudit,
   getStockAuditLog,
   clearStockAuditLog,
+  isOnlineOrder,
   StockAuditEntry
 } from '../lib/stockLedger';
 
@@ -13,6 +14,8 @@ interface StockPopupModalProps {
   onClose: () => void;
   products: ProductItem[];
   orders?: OrderRecord[];
+  storeKey?: string;
+  storeLabel?: string;
   onUpdateStock: (productId: string, newStock: number) => void;
   showToast: (msg: string) => void;
   storeSettings: StoreSettings;
@@ -26,6 +29,8 @@ export const StockPopupModal: React.FC<StockPopupModalProps> = ({
   onClose,
   products,
   orders = [],
+  storeKey = 'prisha_products_v4',
+  storeLabel = 'જનરલ સ્ટોર',
   onUpdateStock,
   showToast,
   storeSettings
@@ -38,9 +43,9 @@ export const StockPopupModal: React.FC<StockPopupModalProps> = ({
 
   useEffect(() => {
     if (isOpen) {
-      setAuditLog(getStockAuditLog());
+      setAuditLog(getStockAuditLog(storeKey));
     }
-  }, [isOpen, activeTab, products]);
+  }, [isOpen, activeTab, products, storeKey]);
 
   const billAuditRows = useMemo(
     () => buildBillStockAudit(orders, products, auditMode),
@@ -48,7 +53,7 @@ export const StockPopupModal: React.FC<StockPopupModalProps> = ({
   );
 
   const onlineBillCount = useMemo(
-    () => (orders || []).filter(o => o && o.orderStatus !== 'cancelled' && (o.orderType === 'online' || Boolean(o.invoiceNo && o.invoiceNo.startsWith('ORD-')))).length,
+    () => (orders || []).filter(o => o && o.orderStatus !== 'cancelled' && isOnlineOrder(o)).length,
     [orders]
   );
 
@@ -111,7 +116,7 @@ export const StockPopupModal: React.FC<StockPopupModalProps> = ({
   };
 
   const handleClearLog = () => {
-    clearStockAuditLog();
+    clearStockAuditLog(storeKey);
     setAuditLog([]);
     showToast('🗑️ સ્ટોક ફેરફાર લોગ સાફ કર્યો');
   };
@@ -138,6 +143,9 @@ export const StockPopupModal: React.FC<StockPopupModalProps> = ({
             <div>
               <h2 className="text-base sm:text-xl font-black text-white flex flex-wrap items-center gap-2">
                 <span>દુકાન લાઈવ સ્ટોક યાદી (Stock Ledger)</span>
+                <span className="bg-amber-400 text-black text-[10px] font-black px-2 py-0.5 rounded-full">
+                  {storeLabel}
+                </span>
                 <span className="bg-emerald-500 text-black text-[10px] font-black px-2 py-0.5 rounded-full">
                   લાઈવ સિંક ચાલુ
                 </span>

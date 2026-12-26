@@ -361,13 +361,27 @@ export default function App() {
     ? (activeStoreMode === 'gst' ? professionalGstOrders : professionalOrders) 
     : (activeStoreMode === 'gst' ? gstOrders : orders)) || [];
 
-  const currentOrderCollection = activeShopMode === 'professional' 
-    ? (activeStoreMode === 'gst' ? 'prof_gst_orders' : 'prof_orders') 
+  const currentOrderCollection = activeShopMode === 'professional'
+    ? (activeStoreMode === 'gst' ? 'prof_gst_orders' : 'prof_orders')
     : (activeStoreMode === 'gst' ? 'gst_orders' : 'prisha_orders_v4');
-    
+
+  const currentOrderLocalKey = activeShopMode === 'professional'
+    ? (activeStoreMode === 'gst' ? 'prisha_prof_gst_orders_v1' : 'prisha_prof_orders_v1')
+    : (activeStoreMode === 'gst' ? 'prisha_gst_orders_v1' : 'prisha_orders_v4');
+
   const currentProductCollection = activeShopMode === 'professional'
     ? (activeStoreMode === 'gst' ? 'prof_gst_products' : 'prof_products')
     : (activeStoreMode === 'gst' ? 'gst_products' : 'prisha_products_v4');
+
+  const currentProductLocalKey = activeShopMode === 'professional'
+    ? (activeStoreMode === 'gst' ? 'prisha_prof_gst_products_v1' : 'prisha_prof_products_v1')
+    : (activeStoreMode === 'gst' ? 'prisha_gst_products_v1' : 'prisha_products_v4');
+
+  const currentStoreLabel = activeShopMode === 'professional'
+    ? (activeStoreMode === 'gst' ? '🏢 Prisha GST' : '🏢 Prisha પ્રોફેશનલ')
+    : (activeStoreMode === 'gst' ? '🏛️ જનરલ GST' : '🏪 જનરલ સ્ટોર');
+
+  const isMainGeneralRegularStore = activeShopMode === 'general' && activeStoreMode === 'regular';
 
   const getActivePosSetter = () => {
     if (activeShopMode === 'professional') {
@@ -392,40 +406,28 @@ export default function App() {
     }).catch(() => {});
   };
 
-  // Master Persistence Engine: Ensures product additions, edits, deletes & stock changes are saved across LocalStorage, IndexedDB, Server Disk and Cloud!
+  // Master Persistence Engine: STRICTLY isolated to the ACTIVE store (General / General GST / Professional / Professional GST)
   const persistProductChanges = (updatedProducts: ProductItem[], deletedId?: string, forceSyncImages = false) => {
     const finalProducts = deletedId ? updatedProducts.filter(p => p && p.id !== deletedId) : updatedProducts;
 
     if (deletedId) {
-      saveDeletedIds('prisha_products_v4', deletedId);
-      saveDeletedIds('prisha_gst_products_v1', deletedId);
-      saveDeletedIds('prof_products', deletedId);
-      saveDeletedIds('prof_gst_products', deletedId);
+      saveDeletedIds(currentProductLocalKey, deletedId);
     }
 
-    setPosItems(finalProducts);
-    setProfessionalPosItems(finalProducts);
-    if (activeStoreMode === 'gst') {
-      setGstPosItems(finalProducts);
-      setProfessionalGstPosItems(finalProducts);
+    getActivePosSetter()(finalProducts);
+    safeLocalStorageSet(currentProductLocalKey, finalProducts);
+    safeLocalStorageSet(`${currentProductLocalKey}_backup`, finalProducts);
+    safeLocalStorageSet(`${currentProductLocalKey}_locked`, finalProducts);
+    idbSet(currentProductLocalKey, finalProducts).catch(() => {});
+
+    // Only the main General Regular store owns the shared cloud photo shards and master_products.json on disk
+    if (isMainGeneralRegularStore) {
+      syncProductImagesToCloud(finalProducts, forceSyncImages).catch(() => {});
+      safeJsonPostProductsBulk(finalProducts);
     }
-
-    safeLocalStorageSet('prisha_products_v4', finalProducts);
-    safeLocalStorageSet('prisha_products_v4_backup', finalProducts);
-    safeLocalStorageSet('prof_products', finalProducts);
-    safeLocalStorageSet('prof_products_backup', finalProducts);
-    safeLocalStorageSet('prisha_products_locked', finalProducts);
-
-    idbSet('prisha_products_v4', finalProducts).catch(() => {});
-    idbSet('prof_products', finalProducts).catch(() => {});
-
-    // Sync product images to sharded Firestore docs (only force full upload when images change or on import)
-    syncProductImagesToCloud(finalProducts, forceSyncImages).catch(() => {});
-
-    safeJsonPostProductsBulk(finalProducts);
   };
 
-  // Unified Inventory Update Helper: ALWAYS stamps updatedAt, logs real stock changes, and persists consistently across stores & cloud
+  // Unified Inventory Update Helper: ALWAYS stamps updatedAt, logs stock changes per store, and updates ONLY the active store
   const applyInventoryUpdate = (
     updaterFn: (prev: ProductItem[]) => ProductItem[],
     auditMeta?: { reason: string; refNo?: string }
@@ -473,14 +475,12 @@ export default function App() {
     });
 
     if (changes.length > 0) {
-      recordStockChanges(changes);
+      recordStockChanges(changes, currentProductLocalKey);
     }
 
-    if (activeStoreMode === 'gst') {
-      getActivePosSetter()(nextList);
-    } else {
-      setPosItems(nextList);
-      setProfessionalPosItems(nextList);
+    getActivePosSetter()(nextList);
+
+    if (isMainGeneralRegularStore) {
       safeJsonPostProductsBulk(nextList);
     }
   };
@@ -534,14 +534,13 @@ export default function App() {
           const serverIds = new Set(serverProds.map(s => s.id));
           const deletedIds = getDeletedIds('prisha_products_v4');
 
-          // Mark any INITIAL_PRODUCTS missing from server master catalog as deleted so mobile never re-adds the 7 default services
+          // Mark any INITIAL_PRODUCTS missing from server master catalog as deleted ONLY on the main General store
           if (serverProds.length >= 10) {
             const missingDefaults = INITIAL_PRODUCTS
               .map(p => p.id)
               .filter(id => !serverIds.has(id));
             if (missingDefaults.length > 0) {
               saveDeletedIds('prisha_products_v4', new Set(missingDefaults));
-              saveDeletedIds('prof_products', new Set(missingDefaults));
               missingDefaults.forEach(id => deletedIds.add(id));
             }
           }
@@ -561,13 +560,9 @@ export default function App() {
             const finalCombined = mergeFromServer(prev);
             safeLocalStorageSet('prisha_products_v4', finalCombined);
             safeLocalStorageSet('prisha_products_v4_backup', finalCombined);
-            safeLocalStorageSet('prof_products', finalCombined);
-            safeLocalStorageSet('prof_products_backup', finalCombined);
-            safeLocalStorageSet('prisha_products_locked', finalCombined);
+            safeLocalStorageSet('prisha_products_v4_locked', finalCombined);
             return finalCombined;
           });
-
-          setProfessionalPosItems(prev => mergeFromServer(prev));
         }
       })
       .catch(() => {})
@@ -670,23 +665,29 @@ export default function App() {
     localStorage.setItem('prisha_wishlist', JSON.stringify(wishlist));
   }, [wishlist]);
 
-  // Clean up the 2 test expenses and 1 purchase bill requested by user
+  // Clean up the 2 test expenses and 1 purchase bill ONLY if actually present (saves Firestore write quota!)
   useEffect(() => {
-    setExpenses(prev =>
-      (prev || []).filter(
-        e =>
-          e &&
-          e.title !== 'દુકાન ચા-નાસ્તો' &&
-          e.title !== 'લાઈટ બિલ / ઇન્ટરનેટ' &&
-          !e.title?.includes('ચા-નાસ્તો') &&
-          !e.title?.includes('લાઈટ બિલ') &&
-          !(e.amount === 120 && e.category === 'દૈનિક ખર્ચ') &&
-          !(e.amount === 450 && e.category === 'યુટિલિટી')
-      )
+    const cleanExpenses = (expenses || []).filter(
+      e =>
+        e &&
+        e.title !== 'દુકાન ચા-નાસ્તો' &&
+        e.title !== 'લાઈટ બિલ / ઇન્ટરનેટ' &&
+        !e.title?.includes('ચા-નાસ્તો') &&
+        !e.title?.includes('લાઈટ બિલ') &&
+        !(e.amount === 120 && e.category === 'દૈનિક ખર્ચ') &&
+        !(e.amount === 450 && e.category === 'યુટિલિટી')
     );
-    setPurchases(prev =>
-      (prev || []).filter(p => p && p.billNo !== 'PUR-1' && p.totalAmount > 0 && p.supplierName !== 'ટેસ્ટ સપ્લાયર')
+    if (cleanExpenses.length !== (expenses || []).length) {
+      setExpenses(cleanExpenses);
+    }
+
+    const cleanPurchases = (purchases || []).filter(
+      p => p && p.billNo !== 'PUR-1' && p.totalAmount > 0 && p.supplierName !== 'ટેસ્ટ સપ્લાયર'
     );
+    if (cleanPurchases.length !== (purchases || []).length) {
+      setPurchases(cleanPurchases);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // MAINTENANCE MODE AUTO-SCHEDULE LOGIC
@@ -1057,14 +1058,8 @@ export default function App() {
     if (!pendingImportData) return;
     const data = pendingImportData;
 
-    // 1. CLEAR ALL PRODUCT DELETED IDS SO NO PRODUCT CAN EVER BE BLOCKED OR FILTERED OUT
-    const deletedIdKeys = [
-      'prisha_products_v4_deleted_ids',
-      'prisha_gst_products_v1_deleted_ids',
-      'prof_products_deleted_ids',
-      'prof_gst_products_deleted_ids'
-    ];
-    deletedIdKeys.forEach(k => localStorage.removeItem(k));
+    // 1. CLEAR DELETED IDS ONLY FOR THE ACTIVE STORE SO OTHER STORES STAY COMPLETELY ISOLATED
+    localStorage.removeItem(`${currentProductLocalKey}_deleted_ids`);
 
     // 2. Extract products from any format
     const backupProducts = 
@@ -1114,79 +1109,62 @@ export default function App() {
         finalProducts = [...mergedExisting, ...newItems];
       }
 
-      // Synchronously write directly into localStorage and IndexedDB
-      safeLocalStorageSet('prisha_products_v4', finalProducts);
-      safeLocalStorageSet('prisha_products_v4_backup', finalProducts);
-      safeLocalStorageSet('prof_products', finalProducts);
-      safeLocalStorageSet('prof_products_backup', finalProducts);
-      safeLocalStorageSet('prisha_products_locked', finalProducts);
-      idbSet('prisha_products_v4', finalProducts).catch(() => {});
-      idbSet('prof_products', finalProducts).catch(() => {});
+      // Persist strictly to the ACTIVE store (never mixing General, GST, and Professional!)
+      safeLocalStorageSet(currentProductLocalKey, finalProducts);
+      safeLocalStorageSet(`${currentProductLocalKey}_backup`, finalProducts);
+      safeLocalStorageSet(`${currentProductLocalKey}_locked`, finalProducts);
+      idbSet(currentProductLocalKey, finalProducts).catch(() => {});
 
-      // Directly update React state for both store modes
-      setPosItems(finalProducts);
-      setProfessionalPosItems(finalProducts);
+      getActivePosSetter()(finalProducts);
 
-      // Push all product photos to Firestore shards immediately so Mobile & Vercel get them!
-      syncProductImagesToCloud(finalProducts, true).catch(() => {});
-
-      // Send directly to server disk storage so Mobile & other devices get all items immediately
-      fetch('/api/products/bulk', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ products: finalProducts })
-      }).catch(() => {});
+      if (isMainGeneralRegularStore) {
+        syncProductImagesToCloud(finalProducts, true).catch(() => {});
+        safeJsonPostProductsBulk(finalProducts);
+      }
     }
 
-    // 3. Process Orders if included
+    // 3. Process Orders strictly for the active store
     const backupOrders = data.currentOrders || data.orders || data.prisha_orders_v4 || [];
     if (Array.isArray(backupOrders) && backupOrders.length > 0) {
       const ordersWithTs = backupOrders.map(o => ({ ...o, updatedAt: Date.now() }));
-      const finalOrders = mode === 'overwrite' 
-        ? ordersWithTs 
+      const finalOrders = mode === 'overwrite'
+        ? ordersWithTs
         : [...currentOrders, ...ordersWithTs.filter(o => !currentOrders.some(co => co.id === o.id || (co.invoiceNo && co.invoiceNo === o.invoiceNo)))];
-      
-      safeLocalStorageSet('prisha_orders_v4', finalOrders);
-      safeLocalStorageSet('prisha_orders_v4_backup', finalOrders);
-      setOrders(finalOrders);
-      setProfessionalOrders(finalOrders);
+
+      safeLocalStorageSet(currentOrderLocalKey, finalOrders);
+      safeLocalStorageSet(`${currentOrderLocalKey}_backup`, finalOrders);
+      getActiveOrdersSetter()(finalOrders);
     }
 
-    // 4. Process Expenses, Purchases, Khata, Rojmel, Bank
+    // 4. Process Expenses, Purchases, Khata, Rojmel, Bank & Shop Bills STRICTLY for the active shop mode
+    const isProfImport = activeShopMode === 'professional';
     if (data.expenses && Array.isArray(data.expenses)) {
-      safeLocalStorageSet('prisha_expenses_v5', data.expenses);
-      setExpenses(data.expenses);
-      setProfessionalExpenses(data.expenses);
+      safeLocalStorageSet(isProfImport ? 'prisha_prof_expenses_v1' : 'prisha_expenses_v5', data.expenses);
+      getActiveExpensesSetter()(data.expenses);
     }
     if (data.purchases && Array.isArray(data.purchases)) {
-      safeLocalStorageSet('prisha_purchases_v5', data.purchases);
-      setPurchases(data.purchases);
-      setProfessionalPurchases(data.purchases);
+      safeLocalStorageSet(isProfImport ? 'prisha_prof_purchases_v1' : 'prisha_purchases_v5', data.purchases);
+      getActivePurchasesSetter()(data.purchases);
     }
     if (data.rojmelEntries && Array.isArray(data.rojmelEntries)) {
-      safeLocalStorageSet('prisha_rojmel_v1', data.rojmelEntries);
-      setRojmelEntries(data.rojmelEntries);
-      setProfessionalRojmelEntries(data.rojmelEntries);
+      safeLocalStorageSet(isProfImport ? 'prisha_prof_rojmel_v1' : 'prisha_rojmel_v1', data.rojmelEntries);
+      getActiveRojmelSetter()(data.rojmelEntries);
     }
     if (data.khataAccounts && Array.isArray(data.khataAccounts)) {
-      safeLocalStorageSet('prisha_khata_accounts_v2', data.khataAccounts);
-      setKhataAccounts(data.khataAccounts);
-      setProfessionalKhataAccounts(data.khataAccounts);
+      safeLocalStorageSet(isProfImport ? 'prisha_prof_khata_accounts_v1' : 'prisha_khata_accounts_v2', data.khataAccounts);
+      getActiveKhataAccountsSetter()(data.khataAccounts);
     }
     if (data.khataTransactions && Array.isArray(data.khataTransactions)) {
-      safeLocalStorageSet('prisha_khata_tx_v1', data.khataTransactions);
-      setKhataTransactions(data.khataTransactions);
-      setProfessionalKhataTransactions(data.khataTransactions);
+      safeLocalStorageSet(isProfImport ? 'prisha_prof_khata_tx_v1' : 'prisha_khata_tx_v1', data.khataTransactions);
+      getActiveKhataTransactionsSetter()(data.khataTransactions);
     }
     if (data.bankEntries && Array.isArray(data.bankEntries)) {
-      safeLocalStorageSet('prisha_bank_entries_v1', data.bankEntries);
-      setBankEntries(data.bankEntries);
-      setProfessionalBankEntries(data.bankEntries);
+      safeLocalStorageSet(isProfImport ? 'prisha_prof_bank_entries_v1' : 'prisha_bank_entries_v1', data.bankEntries);
+      getActiveBankEntriesSetter()(data.bankEntries);
     }
     if (data.shopBills && Array.isArray(data.shopBills)) {
-      safeLocalStorageSet('prisha_shop_bills_v1', data.shopBills);
-      setShopBills(data.shopBills);
-      setProfessionalShopBills(data.shopBills);
+      safeLocalStorageSet(isProfImport ? 'prisha_prof_shop_bills_v1' : 'prisha_shop_bills_v1', data.shopBills);
+      getActiveShopBillsSetter()(data.shopBills);
     }
     if (data.storeSettings) {
       updateStoreSettings(prev => {
@@ -1482,7 +1460,7 @@ export default function App() {
           newStock: updatedItem.stock,
           delta: newNum - oldNum,
           reason: 'એડમિન એડિટ મોડલ'
-        }]);
+        }], currentProductLocalKey);
       }
       const imageChanged = Boolean(prevItem?.imageUrl !== updatedItem.imageUrl);
       const updatedList = currentPosItems.map(p => (p.id === updatedItem.id ? updatedItem : p));
@@ -1622,21 +1600,44 @@ export default function App() {
     showToast('🗑️ આઇટમ કાર્ટમાંથી દૂર કરી.');
   };
 
-  // SEQUENTIAL ORDER INVOICE ID GENERATOR (Configurable prefix + sequential series)
+  // SEQUENTIAL ORDER INVOICE ID GENERATOR (Separate series per store!)
+  // - Normal General Regular: BILL001, BILL002, ...
+  // - Normal General GST:     GST001, GST002, ...
+  // - Professional Regular:   GS0001, GS0002, ...
+  // - Professional GST:       GS-GST0001, GS-GST0002, ...
   const getNextOrderNumber = (): string => {
-    const seqKey = 'prisha_order_seq_v4';
-    let currentSeq = Number(localStorage.getItem(seqKey));
-    if (!currentSeq || isNaN(currentSeq) || currentSeq < 1) {
-      currentSeq = storeSettings.nextInvoiceSeq || Math.max(currentOrders.length + 1, 1);
-    }
-    const nextSeq = currentSeq + 1;
-    localStorage.setItem(seqKey, String(nextSeq));
-    
-    // Auto-update storeSettings next sequence
-    setStoreSettings(prev => ({ ...prev, nextInvoiceSeq: nextSeq }));
+    const isProf = activeShopMode === 'professional';
+    const isGst = activeStoreMode === 'gst';
 
-    const prefix = storeSettings.invoicePrefix?.trim() || 'prisha';
-    return `${prefix}${String(currentSeq).padStart(6, '0')}`;
+    const prefix = isProf
+      ? (isGst ? 'GS-GST' : 'GS')
+      : (isGst ? 'GST' : 'BILL');
+    const padLen = isProf ? 4 : 3;
+    const seqKey = isProf
+      ? (isGst ? 'prisha_order_seq_prof_gst_v1' : 'prisha_order_seq_prof_regular_v1')
+      : (isGst ? 'prisha_order_seq_general_gst_v1' : 'prisha_order_seq_general_regular_v1');
+
+    // Scan existing orders in THIS store so numbering never resets if localStorage is cleared
+    const escapedPrefix = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const numRegex = new RegExp(`^${escapedPrefix}(\\d+)$`, 'i');
+    let maxExisting = 0;
+    (currentOrders || []).forEach(o => {
+      if (!o || !o.invoiceNo) return;
+      const m = o.invoiceNo.trim().match(numRegex);
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (!isNaN(n) && n > maxExisting) maxExisting = n;
+      }
+    });
+
+    const savedSeq = Number(localStorage.getItem(seqKey)) || 0;
+    const currentSeq = Math.max(savedSeq, maxExisting + 1, 1);
+    const nextSeq = currentSeq + 1;
+    try {
+      localStorage.setItem(seqKey, String(nextSeq));
+    } catch (e) {}
+
+    return `${prefix}${String(currentSeq).padStart(padLen, '0')}`;
   };
 
   // CUSTOMER CONFIRM ORDER: Instant On-Screen Success & Sequential Invoice
@@ -2140,31 +2141,25 @@ export default function App() {
         markCloudFileAsDeleted(orderToDelete.id);
         if (orderToDelete.invoiceNo) markCloudFileAsDeleted(orderToDelete.invoiceNo);
 
-        // Record deleted IDs across all order collection keys so it NEVER returns
-        const orderCollections = ['prisha_orders_v4', 'prof_orders', 'gst_orders', 'prof_gst_orders'];
-        orderCollections.forEach(cName => {
-          const ordDel = getDeletedIds(cName);
-          ordDel.add(orderToDelete.id);
-          if (orderToDelete.invoiceNo) ordDel.add(orderToDelete.invoiceNo);
-          saveDeletedIds(cName, ordDel);
+        // Record deleted ID and remove order ONLY from the ACTIVE store's real localStorage key & setter
+        const ordDel = getDeletedIds(currentOrderLocalKey);
+        ordDel.add(orderToDelete.id);
+        if (orderToDelete.invoiceNo) ordDel.add(orderToDelete.invoiceNo);
+        saveDeletedIds(currentOrderLocalKey, ordDel);
 
-          const cur = localStorage.getItem(cName);
-          if (cur) {
-            try {
-              const list = JSON.parse(cur);
-              if (Array.isArray(list)) {
-                safeLocalStorageSet(cName, list.filter((o: any) => o.id !== id && o.invoiceNo !== orderToDelete.invoiceNo));
-                safeLocalStorageSet(cName + '_backup', list.filter((o: any) => o.id !== id && o.invoiceNo !== orderToDelete.invoiceNo));
-              }
-            } catch (e) {}
-          }
-        });
+        const cur = localStorage.getItem(currentOrderLocalKey);
+        if (cur) {
+          try {
+            const list = JSON.parse(cur);
+            if (Array.isArray(list)) {
+              const filtered = list.filter((o: any) => o.id !== id && o.invoiceNo !== orderToDelete.invoiceNo);
+              safeLocalStorageSet(currentOrderLocalKey, filtered);
+              safeLocalStorageSet(`${currentOrderLocalKey}_backup`, filtered);
+            }
+          } catch (e) {}
+        }
 
-        // Remove from state immediately
-        setOrders(prev => prev.filter(o => o.id !== id && o.invoiceNo !== orderToDelete.invoiceNo));
-        setProfessionalOrders(prev => prev.filter(o => o.id !== id && o.invoiceNo !== orderToDelete.invoiceNo));
-        setGstOrders(prev => prev.filter(o => o.id !== id && o.invoiceNo !== orderToDelete.invoiceNo));
-        setProfessionalGstOrders(prev => prev.filter(o => o.id !== id && o.invoiceNo !== orderToDelete.invoiceNo));
+        getActiveOrdersSetter()(prev => prev.filter(o => o.id !== id && o.invoiceNo !== orderToDelete.invoiceNo));
 
         setTrashList(prev => [trashRec, ...prev]);
         showToast(`🗑️ બિલ #${orderToDelete.invoiceNo} ડિલીટ થયું અને માલ સ્ટોકમાં જમા થયો!`);
@@ -6751,7 +6746,7 @@ export default function App() {
           onConvertToInvoice={(job, billItems, total) => {
             const newOrder: OrderRecord = {
               id: `ord-${Date.now()}`,
-              invoiceNo: `prisha${String(currentStats.totalBills + 1).padStart(6, '0')}`,
+              invoiceNo: getNextOrderNumber(),
               date: new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }),
               customerName: job.customerName || 'ગ્રાહક',
               mobile: job.mobile || '9999999999',
@@ -7384,6 +7379,8 @@ export default function App() {
         onClose={() => setShowStockPopupModal(false)}
         products={currentPosItems}
         orders={currentOrders}
+        storeKey={currentProductLocalKey}
+        storeLabel={currentStoreLabel}
         onUpdateStock={(id, newStock) => {
           const existing = currentPosItems.find(p => p.id === id);
           if (existing && Number(existing.stock) === newStock) return;

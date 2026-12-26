@@ -15,10 +15,20 @@ export interface StockAuditEntry {
   at: number;
 }
 
-export function getStockAuditLog(): StockAuditEntry[] {
+function getAuditStorageKey(storeKey?: string): string {
+  const clean = (storeKey || 'prisha_products_v4').trim();
+  return `${STOCK_AUDIT_LOG_KEY}_${clean}`;
+}
+
+export function getStockAuditLog(storeKey?: string): StockAuditEntry[] {
   if (typeof window === 'undefined') return [];
   try {
-    const raw = localStorage.getItem(STOCK_AUDIT_LOG_KEY);
+    const key = getAuditStorageKey(storeKey);
+    let raw = localStorage.getItem(key);
+    // Preserve previous log entries for the main General store
+    if (!raw && (!storeKey || storeKey === 'prisha_products_v4')) {
+      raw = localStorage.getItem(STOCK_AUDIT_LOG_KEY);
+    }
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
@@ -27,21 +37,27 @@ export function getStockAuditLog(): StockAuditEntry[] {
   }
 }
 
-export function clearStockAuditLog(): void {
+export function clearStockAuditLog(storeKey?: string): void {
   if (typeof window === 'undefined') return;
   try {
-    localStorage.removeItem(STOCK_AUDIT_LOG_KEY);
+    localStorage.removeItem(getAuditStorageKey(storeKey));
+    if (!storeKey || storeKey === 'prisha_products_v4') {
+      localStorage.removeItem(STOCK_AUDIT_LOG_KEY);
+    }
   } catch {}
 }
 
-export function recordStockChanges(entries: Array<Omit<StockAuditEntry, 'id' | 'at'>>): void {
+export function recordStockChanges(
+  entries: Array<Omit<StockAuditEntry, 'id' | 'at'>>,
+  storeKey?: string
+): void {
   if (typeof window === 'undefined' || !entries || entries.length === 0) return;
   try {
     const validEntries = entries.filter(e => e && e.productId && e.oldStock !== e.newStock);
     if (validEntries.length === 0) return;
 
     const now = Date.now();
-    const existing = getStockAuditLog();
+    const existing = getStockAuditLog(storeKey);
     const formatted: StockAuditEntry[] = validEntries.map((e, i) => ({
       ...e,
       id: `stk-${now}-${i}-${Math.random().toString(36).slice(2, 6)}`,
@@ -49,7 +65,7 @@ export function recordStockChanges(entries: Array<Omit<StockAuditEntry, 'id' | '
     }));
 
     const combined = [...formatted, ...existing].slice(0, MAX_AUDIT_ENTRIES);
-    localStorage.setItem(STOCK_AUDIT_LOG_KEY, JSON.stringify(combined));
+    localStorage.setItem(getAuditStorageKey(storeKey), JSON.stringify(combined));
   } catch {}
 }
 
@@ -77,10 +93,11 @@ export interface BillStockAuditRow {
 
 export function isOnlineOrder(o: OrderRecord): boolean {
   if (!o) return false;
-  return (
-    o.orderType === 'online' ||
-    Boolean(o.invoiceNo && o.invoiceNo.startsWith('ORD-'))
-  );
+  if (o.orderType === 'online') return true;
+  if (o.orderType === 'counter') return false;
+  if (o.invoiceNo && o.invoiceNo.startsWith('ORD-')) return true;
+  if (o.address && o.address.includes('કાઉન્ટર')) return false;
+  return Boolean(o.address && o.address.trim().length > 0);
 }
 
 /**
