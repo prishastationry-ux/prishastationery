@@ -54,6 +54,11 @@ export const StoreSettingsModal: React.FC<StoreSettingsModalProps> = ({
   showToast,
   onRescueData
 }) => {
+  const [showAddSecInput, setShowAddSecInput] = useState(false);
+  const [newSecPassword, setNewSecPassword] = useState('');
+  const [editingSecIdx, setEditingSecIdx] = useState<number | null>(null);
+  const [editingSecVal, setEditingSecVal] = useState('');
+  const [confirmDeleteSecIdx, setConfirmDeleteSecIdx] = useState<number | null>(null);
   const [formData, setFormData] = useState<Partial<StoreSettings>>({
     storeNameGu: settings.storeNameGu || '',
     storeNameEn: settings.storeNameEn || '',
@@ -2202,22 +2207,69 @@ export const StoreSettingsModal: React.FC<StoreSettingsModalProps> = ({
               </div>
 
               <div className="bg-white p-5 rounded-2xl border border-neutral-300 shadow-sm space-y-4">
-                <div className="flex items-center justify-between border-b pb-3">
+                <div className="flex items-center justify-between border-b pb-3 gap-2 flex-wrap">
                   <h4 className="font-black text-neutral-900 text-sm">વધારાના સુરક્ષા પાસવર્ડ્સ (Secondary Passwords)</h4>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const pass = window.prompt('નવો પાસવર્ડ ઉમેરો:');
-                      if (pass) {
-                        const current = formData.secondaryPasswords || [];
-                        setFormData({ ...formData, secondaryPasswords: [...current, pass] });
-                      }
-                    }}
-                    className="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-lg text-[10px] font-black shadow-xs flex items-center gap-1 cursor-pointer"
-                  >
-                    <Plus className="w-3 h-3" />
-                    <span>પાસવર્ડ ઉમેરો</span>
-                  </button>
+                  {!showAddSecInput ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAddSecInput(true);
+                        setNewSecPassword('');
+                        setEditingSecIdx(null);
+                        setConfirmDeleteSecIdx(null);
+                      }}
+                      className="bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-lg text-[10px] font-black shadow-xs flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>પાસવર્ડ ઉમેરો</span>
+                    </button>
+                  ) : (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        autoFocus
+                        value={newSecPassword}
+                        onChange={(e) => setNewSecPassword(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && newSecPassword.trim()) {
+                            const current = formData.secondaryPasswords || [];
+                            setFormData({ ...formData, secondaryPasswords: [...current, newSecPassword.trim()] });
+                            setNewSecPassword('');
+                            setShowAddSecInput(false);
+                          } else if (e.key === 'Escape') {
+                            setShowAddSecInput(false);
+                            setNewSecPassword('');
+                          }
+                        }}
+                        placeholder="નવો પાસવર્ડ લખો..."
+                        className="px-2.5 py-1 text-xs font-mono font-bold border border-emerald-400 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-300"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const trimmed = newSecPassword.trim();
+                          if (!trimmed) return;
+                          const current = formData.secondaryPasswords || [];
+                          setFormData({ ...formData, secondaryPasswords: [...current, trimmed] });
+                          setNewSecPassword('');
+                          setShowAddSecInput(false);
+                        }}
+                        className="bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 rounded-lg text-[10px] font-black cursor-pointer"
+                      >
+                        ઉમેરો
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowAddSecInput(false);
+                          setNewSecPassword('');
+                        }}
+                        className="bg-neutral-200 hover:bg-neutral-300 text-neutral-700 px-2 py-1 rounded-lg text-[10px] font-black cursor-pointer"
+                      >
+                        રદ
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 <div className="space-y-2">
@@ -2226,41 +2278,105 @@ export const StoreSettingsModal: React.FC<StoreSettingsModalProps> = ({
                   ) : (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       {(formData.secondaryPasswords || []).map((pass, idx) => (
-                        <div key={idx} className="flex items-center justify-between p-2.5 bg-neutral-50 rounded-xl border border-neutral-200 group">
-                          <div className="flex items-center gap-2">
-                            <Lock className="w-3.5 h-3.5 text-neutral-400" />
-                            <span className="font-mono font-bold text-neutral-800">{pass}</span>
-                          </div>
-                          <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const newPass = window.prompt('પાસવર્ડ બદલો:', pass);
-                                if (newPass) {
+                        <div key={idx} className="flex items-center justify-between gap-2 p-2.5 bg-neutral-50 rounded-xl border border-neutral-200 group">
+                          {editingSecIdx === idx ? (
+                            <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                              <input
+                                type="text"
+                                autoFocus
+                                value={editingSecVal}
+                                onChange={(e) => setEditingSecVal(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' && editingSecVal.trim()) {
+                                    const current = [...(formData.secondaryPasswords || [])];
+                                    current[idx] = editingSecVal.trim();
+                                    setFormData({ ...formData, secondaryPasswords: current });
+                                    setEditingSecIdx(null);
+                                  } else if (e.key === 'Escape') {
+                                    setEditingSecIdx(null);
+                                  }
+                                }}
+                                className="flex-1 min-w-0 px-2 py-1 text-xs font-mono font-bold bg-white border border-blue-400 rounded-lg focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const trimmed = editingSecVal.trim();
+                                  if (!trimmed) return;
                                   const current = [...(formData.secondaryPasswords || [])];
-                                  current[idx] = newPass;
+                                  current[idx] = trimmed;
                                   setFormData({ ...formData, secondaryPasswords: current });
-                                }
-                              }}
-                              className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
-                              title="બદલો"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (window.confirm('શું તમે આ પાસવર્ડ કાઢી નાખવા માંગો છો?')) {
-                                  const current = (formData.secondaryPasswords || []).filter((_, i) => i !== idx);
-                                  setFormData({ ...formData, secondaryPasswords: current });
-                                }
-                              }}
-                              className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg transition-colors"
-                              title="દૂર કરો"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
+                                  setEditingSecIdx(null);
+                                }}
+                                className="bg-blue-600 hover:bg-blue-700 text-white px-2 py-1 rounded-lg text-[10px] font-black cursor-pointer shrink-0"
+                              >
+                                સેવ
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingSecIdx(null)}
+                                className="bg-neutral-200 hover:bg-neutral-300 text-neutral-700 px-2 py-1 rounded-lg text-[10px] font-black cursor-pointer shrink-0"
+                              >
+                                રદ
+                              </button>
+                            </div>
+                          ) : confirmDeleteSecIdx === idx ? (
+                            <div className="flex items-center justify-between gap-2 flex-1">
+                              <span className="text-[11px] font-black text-red-700">કાઢી નાખવું છે?</span>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const current = (formData.secondaryPasswords || []).filter((_, i) => i !== idx);
+                                    setFormData({ ...formData, secondaryPasswords: current });
+                                    setConfirmDeleteSecIdx(null);
+                                  }}
+                                  className="bg-red-600 hover:bg-red-700 text-white px-2 py-1 rounded-lg text-[10px] font-black cursor-pointer"
+                                >
+                                  હા, કાઢો
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteSecIdx(null)}
+                                  className="bg-neutral-200 hover:bg-neutral-300 text-neutral-700 px-2 py-1 rounded-lg text-[10px] font-black cursor-pointer"
+                                >
+                                  ના
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <>
+                              <div className="flex items-center gap-2 min-w-0">
+                                <Lock className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
+                                <span className="font-mono font-bold text-neutral-800 truncate">{pass}</span>
+                              </div>
+                              <div className="flex items-center gap-1 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingSecIdx(idx);
+                                    setEditingSecVal(pass);
+                                    setConfirmDeleteSecIdx(null);
+                                  }}
+                                  className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg transition-colors cursor-pointer"
+                                  title="બદલો"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setConfirmDeleteSecIdx(idx);
+                                    setEditingSecIdx(null);
+                                  }}
+                                  className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
+                                  title="દૂર કરો"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </>
+                          )}
                         </div>
                       ))}
                     </div>

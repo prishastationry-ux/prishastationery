@@ -1,158 +1,106 @@
 {
-  "collections": [
-    {
-      "name": "products",
-      "description": "Store products/items available for POS and catalog",
-      "rules": [
-        {
-          "access": "read",
-          "condition": "true"
-        },
-        {
-          "access": "write",
-          "condition": "true"
-        }
-      ]
+  "entities": {
+    "StoreDataDoc": {
+      "title": "StoreDataDoc",
+      "description": "Synchronized store state document. Public docs are strictly limited to storefront catalog and non-sensitive display settings; all accounting, orders, and professional shop docs are admin-only.",
+      "type": "object",
+      "properties": {
+        "data": { "type": "object", "description": "Collection array or settings object" },
+        "deletedIds": { "type": "array", "description": "Tombstone IDs for cross-device deletion sync" },
+        "updatedAt": { "type": "number", "description": "Last modification timestamp in ms" },
+        "images": { "type": "object", "description": "Sharded image map for storefront media" },
+        "shardIndex": { "type": "number", "description": "Index of media shard" },
+        "shardCount": { "type": "number", "description": "Total number of media shards" },
+        "totalImages": { "type": "number", "description": "Total number of stored images" }
+      }
     },
-    {
-      "name": "printJobs",
-      "description": "Customer print requests",
-      "rules": [
-        {
-          "access": "read",
-          "condition": "true"
-        },
-        {
-          "access": "write",
-          "condition": "true"
-        }
-      ]
+    "StorePrivateDoc": {
+      "title": "StorePrivateDoc",
+      "description": "Owner-only private configuration such as admin and secondary passwords.",
+      "type": "object",
+      "properties": {
+        "adminPassword": { "type": "string", "maxLength": 128 },
+        "secondaryPasswords": { "type": "array" },
+        "updatedAt": { "type": "number" }
+      }
     },
-    {
-      "name": "orders",
-      "description": "Customer and POS orders",
-      "rules": [
-        {
-          "access": "read",
-          "condition": "true"
-        },
-        {
-          "access": "write",
-          "condition": "true"
-        }
-      ]
+    "PublicOrder": {
+      "title": "PublicOrder",
+      "description": "Write-only dropbox for unauthenticated customer online orders. Only the verified owner can read, list, update, or delete.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "invoiceNo": { "type": "string", "maxLength": 64 },
+        "date": { "type": "string", "maxLength": 64 },
+        "customerName": { "type": "string", "maxLength": 150 },
+        "mobile": { "type": "string", "maxLength": 30 },
+        "address": { "type": "string", "maxLength": 500 },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "discount": { "type": "number" },
+        "tax": { "type": "number" },
+        "total": { "type": "number" },
+        "paymentMode": { "type": "string", "maxLength": 40 },
+        "paymentStatus": { "type": "string", "maxLength": 40 },
+        "orderType": { "type": "string", "maxLength": 20 },
+        "orderStatus": { "type": "string", "maxLength": 30 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["id", "customerName", "mobile", "items", "total"]
     },
-    {
-      "name": "storeSettings",
-      "description": "Admin store configuration",
-      "rules": [
-        {
-          "access": "read",
-          "condition": "true"
-        },
-        {
-          "access": "write",
-          "condition": "true"
-        }
-      ]
+    "PrintFileMeta": {
+      "title": "PrintFileMeta",
+      "description": "Metadata for customer uploaded print files. Create-only for customers; read/list/delete strictly admin-only to prevent PII leaks.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "fileName": { "type": "string", "maxLength": 255 },
+        "fileType": { "type": "string", "maxLength": 150 },
+        "fileSize": { "type": "number" },
+        "isChunked": { "type": "boolean" },
+        "totalChunks": { "type": "number" },
+        "chunkSize": { "type": "number" },
+        "uploadedAt": { "type": "number" },
+        "submitted": { "type": "boolean" }
+      },
+      "required": ["id", "fileName", "fileSize", "uploadedAt"]
     },
-    {
-      "name": "stats",
-      "description": "Store statistics",
-      "rules": [
-        {
-          "access": "read",
-          "condition": "true"
-        },
-        {
-          "access": "write",
-          "condition": "true"
-        }
-      ]
-    },
-    {
-      "name": "expenses",
-      "description": "Store expenses",
-      "rules": [
-        {
-          "access": "read",
-          "condition": "true"
-        },
-        {
-          "access": "write",
-          "condition": "true"
-        }
-      ]
-    },
-    {
-      "name": "purchases",
-      "description": "Store purchases",
-      "rules": [
-        {
-          "access": "read",
-          "condition": "true"
-        },
-        {
-          "access": "write",
-          "condition": "true"
-        }
-      ]
-    },
-    {
-      "name": "trash",
-      "description": "Deleted items",
-      "rules": [
-        {
-          "access": "read",
-          "condition": "true"
-        },
-        {
-          "access": "write",
-          "condition": "true"
-        }
-      ]
-    },
-    {
-      "name": "visitorCount",
-      "description": "Store visitor count tracking",
-      "rules": [
-        {
-          "access": "read",
-          "condition": "true"
-        },
-        {
-          "access": "write",
-          "condition": "true"
-        }
-      ]
-    },
-    {
-      "name": "print_files",
-      "description": "Metadata for uploaded print files",
-      "rules": [
-        {
-          "access": "read",
-          "condition": "true"
-        },
-        {
-          "access": "write",
-          "condition": "true"
-        }
-      ]
-    },
-    {
-      "name": "print_file_chunks",
-      "description": "Binary chunk storage for large print files up to 5GB",
-      "rules": [
-        {
-          "access": "read",
-          "condition": "true"
-        },
-        {
-          "access": "write",
-          "condition": "true"
-        }
-      ]
+    "PrintFileChunk": {
+      "title": "PrintFileChunk",
+      "description": "Binary chunk storage for uploaded print files. Create-only for customers; read/list/update/delete strictly admin-only.",
+      "type": "object",
+      "properties": {
+        "fileId": { "type": "string", "maxLength": 128 },
+        "chunkIndex": { "type": "number" },
+        "totalChunks": { "type": "number" },
+        "chunkBytes": { "type": "string" },
+        "chunkSize": { "type": "number" },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["fileId", "chunkIndex", "totalChunks", "chunkSize", "createdAt"]
     }
-  ]
+  },
+  "firestore": {
+    "/store_data/{docId}": {
+      "schema": { "$ref": "#/entities/StoreDataDoc" },
+      "description": "Public storefront catalog/media (get-only) and admin-only private shop/accounting/orders documents."
+    },
+    "/store_private/{docId}": {
+      "schema": { "$ref": "#/entities/StorePrivateDoc" },
+      "description": "Strictly admin-only secrets and private owner settings."
+    },
+    "/public_orders/{orderId}": {
+      "schema": { "$ref": "#/entities/PublicOrder" },
+      "description": "Write-only dropbox for incoming customer online orders."
+    },
+    "/print_files/{fileId}": {
+      "schema": { "$ref": "#/entities/PrintFileMeta" },
+      "description": "Customer print upload metadata; admin-only read/delete."
+    },
+    "/print_file_chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/PrintFileChunk" },
+      "description": "Customer print upload binary chunks; admin-only read/delete."
+    }
+  }
 }

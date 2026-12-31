@@ -109,8 +109,9 @@ import {
   getDeletedCloudFileIds,
   isPurgedOrDeletedCloudFile
 } from './lib/fileStorage';
-import { collection, onSnapshot } from 'firebase/firestore';
-import { db } from './lib/firebase';
+import { collection, onSnapshot, doc, setDoc, getDoc, deleteDoc } from 'firebase/firestore';
+import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
+import { db, auth, ADMIN_EMAIL, isAdminAuthUser, signInAdminWithGoogle, signOutAdmin } from './lib/firebase';
 import { getDefaultLeftLogoSvg, getDefaultRightLogoSvg } from './lib/invoiceUtils';
 import { detectHsnAndGst, HSN_SAC_DIRECTORY } from './lib/gstHsnMaster';
 import {
@@ -156,6 +157,9 @@ export default function App() {
   
   // Admin Password & Lock State (Default: Bharat@1994)
   const [isAdminUnlocked, setIsAdminUnlocked] = useState<boolean>(false);
+  const [firebaseAdminUser, setFirebaseAdminUser] = useState<FirebaseUser | null>(null);
+  const [isGoogleLoginBusy, setIsGoogleLoginBusy] = useState<boolean>(false);
+  const isFirebaseAdmin = isAdminAuthUser(firebaseAdminUser);
   const [showPasswordModal, setShowPasswordModal] = useState<boolean>(false);
   const [enteredPassword, setEnteredPassword] = useState<string>('');
   const [showPasswordText, setShowPasswordText] = useState<boolean>(false);
@@ -316,7 +320,7 @@ export default function App() {
   // Trash / Recycle Bin State (100% separate per shop!)
   const [showTrashModal, setShowTrashModal] = useState<boolean>(false);
   const [trashList, setTrashList] = useFirebaseSync<TrashRecord[]>('trash', 'prisha_trash_v4', []);
-  const [professionalTrashList, setProfessionalTrashList] = useFirebaseSync<TrashRecord[]>('prof_v2_trash', 'prisha_prof_v2_trash_v1', []);
+  const [professionalTrashList, setProfessionalTrashList] = useFirebaseSync<TrashRecord[]>('mishwa_v1_trash', 'prisha_mishwa_v1_trash', []);
 
   // Business Reports & Bazaar Market Print Sheet Modal State
   const [showBusinessReportsModal, setShowBusinessReportsModal] = useState<boolean>(false);
@@ -341,21 +345,21 @@ export default function App() {
   const [posItems, setPosItems, isPosSyncing, lastPosSync, isPosWriting] = useFirebaseSync<ProductItem[]>('products', 'prisha_products_v4', INITIAL_PRODUCTS);
   const [gstPosItems, setGstPosItems] = useFirebaseSync<ProductItem[]>('gst_products', 'prisha_gst_products_v1', []);
 
-  // Professional "Prisha" Shop Independent Store Products & Inventory (FRESH v2 KEYS, ALWAYS STARTS AT 0!)
-  const [professionalPosItems, setProfessionalPosItems] = useFirebaseSync<ProductItem[]>('prof_v2_products', 'prisha_prof_v2_products_v1', []);
-  const [professionalGstPosItems, setProfessionalGstPosItems] = useFirebaseSync<ProductItem[]>('prof_v2_gst_products', 'prisha_prof_v2_gst_products_v1', []);
+  // Mishwa Stationery (2nd Shop) Independent Store Products & Inventory (FRESH mishwa_v1 KEYS, ALWAYS STARTS AT 0!)
+  const [professionalPosItems, setProfessionalPosItems] = useFirebaseSync<ProductItem[]>('mishwa_v1_products', 'prisha_mishwa_v1_products', []);
+  const [professionalGstPosItems, setProfessionalGstPosItems] = useFirebaseSync<ProductItem[]>('mishwa_v1_gst_products', 'prisha_mishwa_v1_gst_products', []);
 
   // Business Statistics State (100% separate per shop)
   const [stats, setStats] = useFirebaseSync<BusinessStats>('stats', 'prisha_stats_v4', INITIAL_STATS);
-  const [professionalStats, setProfessionalStats] = useFirebaseSync<BusinessStats>('prof_v2_stats', 'prisha_prof_v2_stats_v1', INITIAL_STATS);
+  const [professionalStats, setProfessionalStats] = useFirebaseSync<BusinessStats>('mishwa_v1_stats', 'prisha_mishwa_v1_stats', INITIAL_STATS);
   const currentStats = (activeShopMode === 'professional' ? professionalStats : stats) || INITIAL_STATS;
   const getActiveStatsSetter = () => activeShopMode === 'professional' ? setProfessionalStats : setStats;
 
-  // Orders & Invoices State (General vs Professional vs GST - 100% isolated, Professional starts at 0!)
+  // Orders & Invoices State (Prisha vs Mishwa vs GST - 100% isolated, Mishwa starts at 0!)
   const [orders, setOrders] = useFirebaseSync<OrderRecord[]>('orders', 'prisha_orders_v4', INITIAL_ORDERS);
   const [gstOrders, setGstOrders] = useFirebaseSync<OrderRecord[]>('gst_orders', 'prisha_gst_orders_v1', []);
-  const [professionalOrders, setProfessionalOrders] = useFirebaseSync<OrderRecord[]>('prof_v2_orders', 'prisha_prof_v2_orders_v1', []);
-  const [professionalGstOrders, setProfessionalGstOrders] = useFirebaseSync<OrderRecord[]>('prof_v2_gst_orders', 'prisha_prof_v2_gst_orders_v1', []);
+  const [professionalOrders, setProfessionalOrders] = useFirebaseSync<OrderRecord[]>('mishwa_v1_orders', 'prisha_mishwa_v1_orders', []);
+  const [professionalGstOrders, setProfessionalGstOrders] = useFirebaseSync<OrderRecord[]>('mishwa_v1_gst_orders', 'prisha_mishwa_v1_gst_orders', []);
 
   // Active Getters & Setters for Admin & POS Actions
   const currentPosItems = (activeShopMode === 'professional'
@@ -367,40 +371,42 @@ export default function App() {
     : (activeStoreMode === 'gst' ? gstOrders : orders)) || [];
 
   const currentTrashList = (activeShopMode === 'professional' ? professionalTrashList : trashList) || [];
-  const currentTrashLocalKey = activeShopMode === 'professional' ? 'prisha_prof_v2_trash_v1' : 'prisha_trash_v4';
+  const currentTrashLocalKey = activeShopMode === 'professional' ? 'prisha_mishwa_v1_trash' : 'prisha_trash_v4';
   const getActiveTrashSetter = () => activeShopMode === 'professional' ? setProfessionalTrashList : setTrashList;
 
   const currentOrderCollection = activeShopMode === 'professional'
-    ? (activeStoreMode === 'gst' ? 'prof_v2_gst_orders' : 'prof_v2_orders')
+    ? (activeStoreMode === 'gst' ? 'mishwa_v1_gst_orders' : 'mishwa_v1_orders')
     : (activeStoreMode === 'gst' ? 'gst_orders' : 'prisha_orders_v4');
 
   const currentOrderLocalKey = activeShopMode === 'professional'
-    ? (activeStoreMode === 'gst' ? 'prisha_prof_v2_gst_orders_v1' : 'prisha_prof_v2_orders_v1')
+    ? (activeStoreMode === 'gst' ? 'prisha_mishwa_v1_gst_orders' : 'prisha_mishwa_v1_orders')
     : (activeStoreMode === 'gst' ? 'prisha_gst_orders_v1' : 'prisha_orders_v4');
 
   const currentProductCollection = activeShopMode === 'professional'
-    ? (activeStoreMode === 'gst' ? 'prof_v2_gst_products' : 'prof_v2_products')
+    ? (activeStoreMode === 'gst' ? 'mishwa_v1_gst_products' : 'mishwa_v1_products')
     : (activeStoreMode === 'gst' ? 'gst_products' : 'prisha_products_v4');
 
   const currentProductLocalKey = activeShopMode === 'professional'
-    ? (activeStoreMode === 'gst' ? 'prisha_prof_v2_gst_products_v1' : 'prisha_prof_v2_products_v1')
+    ? (activeStoreMode === 'gst' ? 'prisha_mishwa_v1_gst_products' : 'prisha_mishwa_v1_products')
     : (activeStoreMode === 'gst' ? 'prisha_gst_products_v1' : 'prisha_products_v4');
 
-  const currentExpensesLocalKey = activeShopMode === 'professional' ? 'prisha_prof_v2_expenses_v1' : 'prisha_expenses_v5';
-  const currentPurchasesLocalKey = activeShopMode === 'professional' ? 'prisha_prof_v2_purchases_v1' : 'prisha_purchases_v5';
-  const currentRojmelLocalKey = activeShopMode === 'professional' ? 'prisha_prof_v2_rojmel_v1' : 'prisha_rojmel_v1';
-  const currentKhataAccountsLocalKey = activeShopMode === 'professional' ? 'prisha_prof_v2_khata_accounts_v1' : 'prisha_khata_accounts_v2';
-  const currentKhataTxLocalKey = activeShopMode === 'professional' ? 'prisha_prof_v2_khata_tx_v1' : 'prisha_khata_tx_v1';
-  const currentBankEntriesLocalKey = activeShopMode === 'professional' ? 'prisha_prof_v2_bank_entries_v1' : 'prisha_bank_entries_v1';
-  const currentShopBillsLocalKey = activeShopMode === 'professional' ? 'prisha_prof_v2_shop_bills_v1' : 'prisha_shop_bills_v1';
+  const currentExpensesLocalKey = activeShopMode === 'professional' ? 'prisha_mishwa_v1_expenses' : 'prisha_expenses_v5';
+  const currentPurchasesLocalKey = activeShopMode === 'professional' ? 'prisha_mishwa_v1_purchases' : 'prisha_purchases_v5';
+  const currentRojmelLocalKey = activeShopMode === 'professional' ? 'prisha_mishwa_v1_rojmel' : 'prisha_rojmel_v1';
+  const currentKhataAccountsLocalKey = activeShopMode === 'professional' ? 'prisha_mishwa_v1_khata_accounts' : 'prisha_khata_accounts_v2';
+  const currentKhataTxLocalKey = activeShopMode === 'professional' ? 'prisha_mishwa_v1_khata_tx' : 'prisha_khata_tx_v1';
+  const currentBankEntriesLocalKey = activeShopMode === 'professional' ? 'prisha_mishwa_v1_bank_entries' : 'prisha_bank_entries_v1';
+  const currentShopBillsLocalKey = activeShopMode === 'professional' ? 'prisha_mishwa_v1_shop_bills' : 'prisha_shop_bills_v1';
 
   const currentStoreLabel = activeShopMode === 'professional'
-    ? (activeStoreMode === 'gst' ? '🏢 Prisha GST' : '🏢 Prisha પ્રોફેશનલ')
-    : (activeStoreMode === 'gst' ? '🏛️ જનરલ GST' : '🏪 જનરલ સ્ટોર');
+    ? (activeStoreMode === 'gst' ? '🏢 Prisha GST' : '🏢 Prisha')
+    : (activeStoreMode === 'gst' ? '🏛️ Prisha GST (મેઈન)' : '🏪 Prisha સ્ટેશનરી (મેઈન)');
 
   const storeFileSlug = activeShopMode === 'professional'
-    ? (activeStoreMode === 'gst' ? 'Prisha_Professional_GST' : 'Prisha_Professional')
-    : (activeStoreMode === 'gst' ? 'Prisha_General_GST' : 'Prisha_General');
+    ? (activeStoreMode === 'gst' ? 'Prisha_GST' : 'Prisha')
+    : (activeStoreMode === 'gst' ? 'Prisha_Main_GST' : 'Prisha_Main');
+
+  const activeStoreSettings: StoreSettings = storeSettings;
 
   const isMainGeneralRegularStore = activeShopMode === 'general' && activeStoreMode === 'regular';
 
@@ -587,7 +593,7 @@ export default function App() {
 
   // Online Print Jobs & Customer Uploaded Documents (100% separate per shop)
   const [printJobs, setPrintJobs] = useFirebaseSync<PrintJobRecord[]>('printJobs', 'prisha_print_jobs_v1', INITIAL_PRINT_JOBS);
-  const [professionalPrintJobs, setProfessionalPrintJobs] = useFirebaseSync<PrintJobRecord[]>('prof_v2_print_jobs', 'prisha_prof_v2_print_jobs_v1', []);
+  const [professionalPrintJobs, setProfessionalPrintJobs] = useFirebaseSync<PrintJobRecord[]>('mishwa_v1_print_jobs', 'prisha_mishwa_v1_print_jobs', []);
   const currentPrintJobs = (activeShopMode === 'professional' ? professionalPrintJobs : printJobs) || [];
   const getActivePrintJobsSetter = () => activeShopMode === 'professional' ? setProfessionalPrintJobs : setPrintJobs;
 
@@ -598,23 +604,23 @@ export default function App() {
 
   // Shop Rent, Light Bill, Staff Salary & Overhead Ledger (100% separate per shop)
   const [shopBills, setShopBills] = useFirebaseSync<ShopBillRecord[]>('shop_bills', 'prisha_shop_bills_v1', []);
-  const [professionalShopBills, setProfessionalShopBills] = useFirebaseSync<ShopBillRecord[]>('prof_v2_shop_bills', 'prisha_prof_v2_shop_bills_v1', []);
+  const [professionalShopBills, setProfessionalShopBills] = useFirebaseSync<ShopBillRecord[]>('mishwa_v1_shop_bills', 'prisha_mishwa_v1_shop_bills', []);
   const currentShopBills = (activeShopMode === 'professional' ? professionalShopBills : shopBills) || [];
   const getActiveShopBillsSetter = () => activeShopMode === 'professional' ? setProfessionalShopBills : setShopBills;
   const [showShopRentModal, setShowShopRentModal] = useState<boolean>(false);
 
   // Bank & Current Account Ledger (100% separate per shop)
   const [bankEntries, setBankEntries] = useFirebaseSync<BankAccountEntry[]>('bank_entries', 'prisha_bank_entries_v1', []);
-  const [professionalBankEntries, setProfessionalBankEntries] = useFirebaseSync<BankAccountEntry[]>('prof_v2_bank_entries', 'prisha_prof_v2_bank_entries_v1', []);
+  const [professionalBankEntries, setProfessionalBankEntries] = useFirebaseSync<BankAccountEntry[]>('mishwa_v1_bank_entries', 'prisha_mishwa_v1_bank_entries', []);
 
-  // Expenses & Purchases (General vs Professional - 100% separate!)
+  // Expenses & Purchases (Prisha vs Mishwa - 100% separate!)
   const [expenses, setExpenses] = useFirebaseSync<ExpenseRecord[]>('expenses', 'prisha_expenses_v5', []);
-  const [professionalExpenses, setProfessionalExpenses] = useFirebaseSync<ExpenseRecord[]>('prof_v2_expenses', 'prisha_prof_v2_expenses_v1', []);
+  const [professionalExpenses, setProfessionalExpenses] = useFirebaseSync<ExpenseRecord[]>('mishwa_v1_expenses', 'prisha_mishwa_v1_expenses', []);
   const currentExpenses = (activeShopMode === 'professional' ? professionalExpenses : expenses) || [];
   const getActiveExpensesSetter = () => activeShopMode === 'professional' ? setProfessionalExpenses : setExpenses;
 
   const [purchases, setPurchases] = useFirebaseSync<PurchaseRecord[]>('purchases', 'prisha_purchases_v5', []);
-  const [professionalPurchases, setProfessionalPurchases] = useFirebaseSync<PurchaseRecord[]>('prof_v2_purchases', 'prisha_prof_v2_purchases_v1', []);
+  const [professionalPurchases, setProfessionalPurchases] = useFirebaseSync<PurchaseRecord[]>('mishwa_v1_purchases', 'prisha_mishwa_v1_purchases', []);
   const currentPurchases = (activeShopMode === 'professional' ? professionalPurchases : purchases) || [];
   const getActivePurchasesSetter = () => activeShopMode === 'professional' ? setProfessionalPurchases : setPurchases;
 
@@ -629,15 +635,15 @@ export default function App() {
   const [selectedProductForModal, setSelectedProductForModal] = useState<ProductItem | null>(null);
 
   const [rojmelEntries, setRojmelEntries] = useFirebaseSync<RojmelEntry[]>('rojmel', 'prisha_rojmel_v1', []);
-  const [professionalRojmelEntries, setProfessionalRojmelEntries] = useFirebaseSync<RojmelEntry[]>('prof_v2_rojmel', 'prisha_prof_v2_rojmel_v1', []);
+  const [professionalRojmelEntries, setProfessionalRojmelEntries] = useFirebaseSync<RojmelEntry[]>('mishwa_v1_rojmel', 'prisha_mishwa_v1_rojmel', []);
   const currentRojmel = (activeShopMode === 'professional' ? professionalRojmelEntries : rojmelEntries) || [];
   const getActiveRojmelSetter = () => activeShopMode === 'professional' ? setProfessionalRojmelEntries : setRojmelEntries;
   const currentBankEntries = (activeShopMode === 'professional' ? professionalBankEntries : bankEntries) || [];
   const getActiveBankEntriesSetter = () => activeShopMode === 'professional' ? setProfessionalBankEntries : setBankEntries;
   const [khataAccounts, setKhataAccounts] = useFirebaseSync<KhataAccount[]>('khata_accounts', 'prisha_khata_accounts_v2', []);
   const [khataTransactions, setKhataTransactions] = useFirebaseSync<KhataTransaction[]>('khata_tx', 'prisha_khata_tx_v1', []);
-  const [professionalKhataAccounts, setProfessionalKhataAccounts] = useFirebaseSync<KhataAccount[]>('prof_v2_khata_accounts', 'prisha_prof_v2_khata_accounts_v1', []);
-  const [professionalKhataTransactions, setProfessionalKhataTransactions] = useFirebaseSync<KhataTransaction[]>('prof_v2_khata_tx', 'prisha_prof_v2_khata_tx_v1', []);
+  const [professionalKhataAccounts, setProfessionalKhataAccounts] = useFirebaseSync<KhataAccount[]>('mishwa_v1_khata_accounts', 'prisha_mishwa_v1_khata_accounts', []);
+  const [professionalKhataTransactions, setProfessionalKhataTransactions] = useFirebaseSync<KhataTransaction[]>('mishwa_v1_khata_tx', 'prisha_mishwa_v1_khata_tx', []);
 
   const currentKhataAccounts = (activeShopMode === 'professional' ? professionalKhataAccounts : khataAccounts) || [];
   const currentKhataTransactions = (activeShopMode === 'professional' ? professionalKhataTransactions : khataTransactions) || [];
@@ -927,9 +933,39 @@ export default function App() {
     }
   }, [currentPosItems, activeShopMode]);
 
-  // Continuous listener for customer print files uploaded via mobile link QR
+  // Track verified owner Google Auth state (Zero-Trust gate for ALL private Firestore data!)
   useEffect(() => {
-    if (isQuotaExhausted()) return;
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      if (isAdminAuthUser(user)) {
+        setFirebaseAdminUser(user);
+        window.dispatchEvent(new CustomEvent('prisha_admin_auth_changed'));
+        // Pull private passwords from owner-only store_private/security
+        try {
+          const secSnap = await getDoc(doc(db, 'store_private', 'security'));
+          if (secSnap.exists()) {
+            const secData = secSnap.data();
+            if (secData) {
+              setStoreSettings(prev => ({
+                ...prev,
+                ...(secData.adminPassword ? { adminPassword: secData.adminPassword } : {}),
+                ...(Array.isArray(secData.secondaryPasswords) ? { secondaryPasswords: secData.secondaryPasswords } : {})
+              }));
+            }
+          }
+        } catch (e) {}
+      } else {
+        setFirebaseAdminUser(null);
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  // Continuous listener for customer print files (STRICTLY OWNER-ONLY — prevents customer PII leaks!)
+  useEffect(() => {
+    if (!isFirebaseAdmin || isQuotaExhausted()) {
+      setCloudPrintFiles([]);
+      return;
+    }
     let isFirst = true;
     let prevCount = 0;
     let unsub: (() => void) | null = null;
@@ -965,7 +1001,47 @@ export default function App() {
     return () => {
       if (unsub) unsub();
     };
-  }, []);
+  }, [isFirebaseAdmin]);
+
+  // Admin-Only auto-ingestion of customer orders submitted to write-only public_orders dropbox
+  useEffect(() => {
+    if (!isFirebaseAdmin || isQuotaExhausted()) return;
+    let unsub: (() => void) | null = null;
+    try {
+      unsub = onSnapshot(collection(db, 'public_orders'), (snap) => {
+        if (snap.empty) return;
+        snap.forEach(async (d) => {
+          const incomingOrd = d.data() as OrderRecord;
+          if (!incomingOrd || !incomingOrd.id) return;
+          setOrders(prev => {
+            if (prev.some(o => o.id === incomingOrd.id)) return prev;
+            return [{ ...incomingOrd, updatedAt: Date.now() }, ...prev];
+          });
+          setPosItems(prev =>
+            prev.map(p => {
+              const matched = (incomingOrd.items || []).find(
+                it => it.productId === p.id || it.name === p.nameGu || it.name === p.nameEn
+              );
+              if (matched && typeof p.stock === 'number') {
+                return { ...p, stock: Math.max(0, p.stock - (Number(matched.qty) || 0)), updatedAt: Date.now() };
+              }
+              return p;
+            })
+          );
+          setAdminUnreadOrdersCount(prev => prev + 1);
+          setToastMessage(`🔔 નવો ઓનલાઈન ઓર્ડર આવ્યો: ${incomingOrd.customerName} (₹${incomingOrd.total})`);
+          await deleteDoc(doc(db, 'public_orders', d.id)).catch(() => {});
+        });
+      }, (err) => {
+        handleQuotaError(err);
+      });
+    } catch (e) {
+      handleQuotaError(e);
+    }
+    return () => {
+      if (unsub) unsub();
+    };
+  }, [isFirebaseAdmin]);
 
   const { totalPrintCount, unlinkedCloudFilesCount } = React.useMemo(() => {
     const existingJobFileIds = new Set<string>();
@@ -1103,6 +1179,8 @@ export default function App() {
       data.products || 
       data.prisha_products_v4 || 
       data.prisha_gst_products_v1 || 
+      data.mishwa_v1_products ||
+      data.mishwa_v1_gst_products ||
       data.prof_products || 
       data.prof_gst_products || 
       data.items || 
@@ -1246,6 +1324,26 @@ export default function App() {
     } else {
       setPasswordError('❌ ખોટો પાસવર્ડ! કૃપા કરીને સાચો પાસવર્ડ દાખલ કરો.');
     }
+  };
+
+  // Handle Google Owner Sign-In (Zero-Trust cloud unlock for prishastationry@gmail.com)
+  const handleGoogleAdminLogin = async () => {
+    setIsGoogleLoginBusy(true);
+    setPasswordError('');
+    const res = await signInAdminWithGoogle();
+    setIsGoogleLoginBusy(false);
+    if (!res.ok) {
+      setPasswordError(res.error || '❌ લૉગિન નિષ્ફળ ગયું.');
+      return;
+    }
+    setIsAdminUnlocked(true);
+    setShowPasswordModal(false);
+    setEnteredPassword('');
+    setPasswordError('');
+    setActiveTab('admin');
+    setShowWelcomeModal(true);
+    setTimeout(() => setShowWelcomeModal(false), 30000);
+    showToast('✅ લૉગિન સફળ!');
   };
 
   // Lock Admin and return to Customer view
@@ -1636,10 +1734,10 @@ export default function App() {
   };
 
   // SEQUENTIAL ORDER INVOICE ID GENERATOR (Separate series per store!)
-  // - Normal General Regular: BILL001, BILL002, ...
-  // - Normal General GST:     GST001, GST002, ...
-  // - Professional Regular:   GS0001, GS0002, ...
-  // - Professional GST:       GS-GST0001, GS-GST0002, ...
+  // - Prisha Regular: BILL001, BILL002, ...
+  // - Prisha GST:     GST001, GST002, ...
+  // - Mishwa Regular: GS0001, GS0002, ...
+  // - Mishwa GST:     GS-GST0001, GS-GST0002, ...
   const getNextOrderNumber = (): string => {
     const isProf = activeShopMode === 'professional';
     const isGst = activeStoreMode === 'gst';
@@ -1649,7 +1747,7 @@ export default function App() {
       : (isGst ? 'GST' : 'BILL');
     const padLen = isProf ? 4 : 3;
     const seqKey = isProf
-      ? (isGst ? 'prisha_order_seq_prof_gst_v1' : 'prisha_order_seq_prof_regular_v1')
+      ? (isGst ? 'mishwa_order_seq_gst_v1' : 'mishwa_order_seq_regular_v1')
       : (isGst ? 'prisha_order_seq_general_gst_v1' : 'prisha_order_seq_general_regular_v1');
 
     // Scan existing orders in THIS store so numbering never resets if localStorage is cleared
@@ -1893,8 +1991,42 @@ export default function App() {
       notes: orderDetails.discountCode ? `પ્રોમો કોડ: ${orderDetails.discountCode}` : ''
     };
 
-    // Save order permanently to current active shop mode store
-    getActiveOrdersSetter()(prev => [newOrder, ...prev.filter(o => o.id !== newOrder.id)]);
+    // Save order locally & (if verified admin) directly to private store_data/orders.
+    // If unauthenticated customer, safely drop into write-only public_orders (ZERO read/leak possible!)
+    if (isFirebaseAdmin) {
+      getActiveOrdersSetter()(prev => [newOrder, ...prev.filter(o => o.id !== newOrder.id)]);
+    } else {
+      getActiveOrdersSetter()(prev => [newOrder, ...prev.filter(o => o.id !== newOrder.id)]);
+      const dropboxPayload: Record<string, any> = {
+        id: newOrder.id,
+        invoiceNo: newOrder.invoiceNo,
+        date: newOrder.date,
+        customerName: (newOrder.customerName || 'ગ્રાહક').slice(0, 150),
+        mobile: (newOrder.mobile || '0000000000').slice(0, 30),
+        address: (newOrder.address || '').slice(0, 600),
+        items: (newOrder.items || []).slice(0, 100).map(it => ({
+          name: it.name,
+          qty: it.qty,
+          price: it.price,
+          unit: it.unit,
+          productId: it.productId || '',
+          hsnCode: it.hsnCode || '',
+          gstRate: it.gstRate ?? 0,
+          fileName: it.fileName || ''
+        })),
+        subtotal: Number(newOrder.subtotal) || 0,
+        discount: Number(newOrder.discount) || 0,
+        tax: Number(newOrder.tax) || 0,
+        total: Number(newOrder.total) || 0,
+        paymentMode: String(newOrder.paymentMode || 'Cash').slice(0, 40),
+        paymentStatus: String(newOrder.paymentStatus || 'બાકી').slice(0, 40),
+        orderType: 'online',
+        orderStatus: 'placed',
+        notes: (newOrder.notes || '').slice(0, 600),
+        createdAt: Date.now()
+      };
+      setDoc(doc(db, 'public_orders', newOrder.id), dropboxPayload).catch(() => {});
+    }
     setAdminUnreadOrdersCount(prev => prev + 1);
     showToast(`🔔 નવો ઑર્ડર મળ્યો! ગ્રાહક: ${newOrder.customerName} (₹${newOrder.total})`);
 
@@ -2976,35 +3108,35 @@ export default function App() {
 
           {/* CENTER STORE TITLE (NON-OVERLAPPING RESPONSIVE TYPOGRAPHY) */}
           <div className="flex-1 min-w-0 px-1 sm:px-2 flex flex-col items-center justify-center text-center overflow-visible pt-1 pb-0.5">
-            {(!storeSettings.headerLanguageMode || storeSettings.headerLanguageMode === 'gu_first') ? (
+            {(!activeStoreSettings.headerLanguageMode || activeStoreSettings.headerLanguageMode === 'gu_first') ? (
               <>
                 <div className="flex items-center justify-center gap-1 sm:gap-2 max-w-full leading-relaxed py-0.5 overflow-visible">
                   <span className={`${getHeaderSizeClasses()} font-black text-[#EA580C] tracking-tight drop-shadow-xs shrink-0 whitespace-nowrap`}>
-                    {storeSettings.storeNameGu || 'પ્રિષા સ્ટેશનરી & ઓનલાઇન સર્વિસ'}
+                    {activeStoreSettings.storeNameGu || 'પ્રિષા સ્ટેશનરી & ઓનલાઇન સર્વિસ'}
                   </span>
                 </div>
                 <div className="flex items-center gap-1.5 sm:gap-2 mt-0.5 max-w-full overflow-hidden justify-center">
                   <span className="text-[#1E40AF] font-extrabold text-[11px] sm:text-xs md:text-sm tracking-tight truncate">
-                    {storeSettings.storeNameEn}
+                    {activeStoreSettings.storeNameEn}
                   </span>
                   <span className="hidden md:inline text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-300 text-[10px] sm:text-xs font-bold truncate">
-                    {storeSettings.tagline}
+                    {activeStoreSettings.tagline}
                   </span>
                 </div>
               </>
-            ) : storeSettings.headerLanguageMode === 'both' ? (
+            ) : activeStoreSettings.headerLanguageMode === 'both' ? (
               <>
                 <div className="flex flex-wrap items-center justify-center gap-1 sm:gap-2 max-w-full overflow-hidden leading-tight">
                   <span className={`${getHeaderSizeClasses()} font-black text-[#EA580C] tracking-tight shrink-0 whitespace-nowrap`}>
-                    {storeSettings.storeNameGu}
+                    {activeStoreSettings.storeNameGu}
                   </span>
                   <span className={`${getHeaderSizeClasses()} font-black text-[#1E40AF] tracking-tight shrink-0 whitespace-nowrap`}>
-                    ({storeSettings.storeNameEn.split(' ')[0]})
+                    ({activeStoreSettings.storeNameEn.split(' ')[0]})
                   </span>
                 </div>
                 <div className="flex items-center gap-1.5 sm:gap-2 mt-0.5 max-w-full overflow-hidden justify-center">
                   <span className="text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-300 text-[10px] sm:text-xs font-bold truncate">
-                    {storeSettings.tagline}
+                    {activeStoreSettings.tagline}
                   </span>
                 </div>
               </>
@@ -3012,18 +3144,18 @@ export default function App() {
               <>
                 <div className="flex items-center justify-center gap-1 sm:gap-2 max-w-full overflow-hidden leading-tight">
                   <span className={`${getHeaderSizeClasses()} font-black text-[#EA580C] tracking-tight uppercase drop-shadow-xs shrink-0 whitespace-nowrap`}>
-                    {storeSettings.storeNameEn.split(' ')[0] || 'PRISHA'}
+                    {activeStoreSettings.storeNameEn.split(' ')[0] || 'PRISHA'}
                   </span>
                   <span className={`${getSubHeaderSizeClasses()} font-black text-[#1E40AF] tracking-tight uppercase truncate drop-shadow-xs`}>
-                    {storeSettings.storeNameEn.substring(storeSettings.storeNameEn.indexOf(' ') + 1) || 'STATIONERY & ONLINE SERVICES'}
+                    {activeStoreSettings.storeNameEn.substring(activeStoreSettings.storeNameEn.indexOf(' ') + 1) || 'STATIONERY & ONLINE SERVICES'}
                   </span>
                 </div>
                 <div className="flex items-center gap-1.5 sm:gap-2 mt-0.5 max-w-full overflow-hidden justify-center">
                   <span className="text-orange-900 bg-orange-100/90 px-2 py-0.5 rounded-md border border-orange-300 font-black text-[11px] sm:text-xs truncate">
-                    {storeSettings.storeNameGu}
+                    {activeStoreSettings.storeNameGu}
                   </span>
                   <span className="hidden md:inline text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-300 text-[10px] sm:text-xs font-bold truncate">
-                    {storeSettings.tagline}
+                    {activeStoreSettings.tagline}
                   </span>
                 </div>
               </>
@@ -3270,10 +3402,25 @@ export default function App() {
               </button>
             </div>
 
+            <div className="space-y-2 pb-3 border-b border-neutral-200">
+              <button
+                type="button"
+                disabled={isGoogleLoginBusy}
+                onClick={handleGoogleAdminLogin}
+                className="w-full py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-xl text-xs font-black shadow flex items-center justify-center gap-2 cursor-pointer transition-all"
+              >
+                <span>
+                  {isGoogleLoginBusy
+                    ? 'લૉગિન ચાલુ છે...'
+                    : 'Google લૉગિન'}
+                </span>
+              </button>
+            </div>
+
             <form onSubmit={handleVerifyPassword} className="space-y-3">
               <div>
                 <label className="text-xs font-black block mb-1 text-neutral-800">
-                  🔑 પાસવર્ડ દાખલ કરો:
+                  🔑 અથવા પાસવર્ડ દાખલ કરો:
                 </label>
                 <div className="relative">
                   <input
@@ -3333,8 +3480,8 @@ export default function App() {
                   <Store className="w-4 h-4" />
                 </div>
                 <div>
-                  <h3 className="font-black text-sm text-black">🏢 પ્રિષા પ્રોફેશનલ શોપ લૉગિન</h3>
-                  <p className="text-[10px] text-neutral-500 font-bold">અલગ ઇન્વેન્ટરી & હિસાબ કોપી</p>
+                  <h3 className="font-black text-sm text-black">🏢 Prisha લૉગિન</h3>
+                  <p className="text-[10px] text-neutral-500 font-bold">અલગ ઇન્વેન્ટરી & હિસાબ</p>
                 </div>
               </div>
               <button
@@ -3361,7 +3508,7 @@ export default function App() {
                   setShowPrishaLoginModal(false);
                   setPrishaLoginPassword('');
                   setPrishaLoginError('');
-                  showToast('🏢 પ્રિષા પ્રોફેશનલ શોપ (સંપૂર્ણ અલગ ખાતું) ખુલી ગઈ!');
+                  showToast('🏢 Prisha (અલગ ખાતું) ખુલી ગયું!');
                 } else {
                   setPrishaLoginError('❌ ખોટો પાસવર્ડ! કૃપા કરીને સાચો પાસવર્ડ દાખલ કરો.');
                 }
@@ -3631,7 +3778,7 @@ export default function App() {
 
           {/* ONLINE XEROX & PRINTING DIRECT ORDER WIDGET */}
           <XeroxOrderWidget
-            storeSettings={storeSettings}
+            storeSettings={activeStoreSettings}
             onAddToCart={addToCart}
             onDirectOrder={(item) => {
               addToCart(item);
@@ -3974,7 +4121,7 @@ export default function App() {
                         ? 'bg-orange-100 text-orange-900 border-orange-300'
                         : 'bg-blue-100 text-blue-900 border-blue-300'
                     }`}>
-                      {activeShopMode === 'professional' ? '🏢 પ્રિષા પ્રોફેશનલ મોડ' : '🏪 જનરલ સ્ટોર મોડ'}
+                      {activeShopMode === 'professional' ? '🏢 Prisha (અલગ)' : '🏪 Prisha (મેઈન)'}
                     </span>
                   </div>
                   <p className="text-xs text-neutral-500 font-bold">
@@ -3984,7 +4131,7 @@ export default function App() {
               </div>
 
               <div className="flex items-center gap-2 flex-wrap">
-                {/* ORANGE "PRISHA" PROFESSIONAL SHOP BUTTON OR EXIT / LOGOUT BUTTON */}
+                {/* ORANGE "PRISHA" SHOP BUTTON OR EXIT / LOGOUT BUTTON */}
                 {activeShopMode === 'professional' ? (
                   <button
                     type="button"
@@ -3994,10 +4141,10 @@ export default function App() {
                       setPosBillItems([]);
                       setSelectedCategory('all');
                       setSearchQuery('');
-                      showToast('🚪 પ્રિષા પ્રોફેશનલ શોપમાંથી બહાર આવ્યા (જનરલ મોડ સક્રિય)');
+                      showToast('🚪 Prisha (અલગ) માંથી બહાર આવ્યા (મેઈન મોડ સક્રિય)');
                     }}
                     className="bg-red-700 hover:bg-red-800 text-white px-3.5 py-2 rounded-xl text-xs font-black shadow-md flex items-center gap-1.5 cursor-pointer border border-red-400 animate-pulse"
-                    title="પ્રિષા પ્રોફેશનલ શોપમાંથી લોગઆઉટ કરી જનરલ શોપમાં પાછા જાઓ"
+                    title="Prisha (અલગ) માંથી લોગઆઉટ કરી મેઈન શોપમાં પાછા જાઓ"
                   >
                     <LogOut className="w-4 h-4 text-white shrink-0" />
                     <span>🚪 Prisha બહાર નીકળો</span>
@@ -4011,10 +4158,10 @@ export default function App() {
                       setShowPrishaLoginModal(true);
                     }}
                     className="bg-orange-500 hover:bg-orange-600 text-black px-3.5 py-2 rounded-xl text-xs font-black shadow-md flex items-center gap-1.5 cursor-pointer border-2 border-orange-700"
-                    title="પ્રિષા પ્રોફેશનલ શોપ (અલગ ઇન્વેન્ટરી અને હિસાબ સાથે આખી સાઇટની કોપી)"
+                    title="Prisha (0 થી શરૂ, સંપૂર્ણ અલગ સ્ટોક અને હિસાબ)"
                   >
                     <Store className="w-4 h-4 text-black shrink-0" />
-                    <span>🏢 Prisha (પ્રોફેશનલ શોપ)</span>
+                    <span>🏢 Prisha</span>
                   </button>
                 )}
 
@@ -5353,7 +5500,7 @@ export default function App() {
         onUpdateQty={updateCartQty}
         onRemoveItem={removeCartItem}
         onClearCart={() => setCart([])}
-        storeSettings={storeSettings}
+        storeSettings={activeStoreSettings}
         onConfirmOrder={handleCustomerConfirmOrder}
         isAdminUnlocked={isAdminUnlocked}
       />
@@ -5364,7 +5511,7 @@ export default function App() {
       {activeInvoiceOrder && (
         <InvoiceModal
           order={activeInvoiceOrder}
-          storeSettings={storeSettings}
+          storeSettings={activeStoreSettings}
           onClose={() => {
             setActiveInvoiceOrder(null);
             setIsSuccessModal(false);
@@ -6396,7 +6543,7 @@ export default function App() {
             setActiveInvoiceOrder(order);
             setIsSuccessModal(false);
           }}
-          storeSettings={storeSettings}
+          storeSettings={activeStoreSettings}
         />
       )}
 
@@ -6749,7 +6896,7 @@ export default function App() {
           isOpen={showOnlineOrdersModal}
           onClose={() => setShowOnlineOrdersModal(false)}
           orders={currentOrders}
-          storeSettings={storeSettings}
+          storeSettings={activeStoreSettings}
           onUpdateOrderStatus={handleUpdateOrderStatus}
           onDeleteOrder={handleDeleteOrder}
           onPrintInvoice={(ord) => {
@@ -6798,7 +6945,7 @@ export default function App() {
             showToast('🗑️ બેંક એન્ટ્રી ટ્રેશ બિનમાં ખસેડાઈ.');
           }}
           orders={currentOrders}
-          storeSettings={storeSettings}
+          storeSettings={activeStoreSettings}
           showToast={showToast}
         />
       )}
@@ -6811,7 +6958,7 @@ export default function App() {
           isOpen={showPrintJobsModal}
           onClose={() => setShowPrintJobsModal(false)}
           printJobs={currentPrintJobs}
-          storeSettings={storeSettings}
+          storeSettings={activeStoreSettings}
           cloudFiles={activeShopMode === 'professional' ? [] : cloudPrintFiles.filter(cf => !isPurgedOrDeletedCloudFile(cf))}
           onClearAllCloudFiles={() => {
             setCloudPrintFiles([]);
@@ -7018,7 +7165,7 @@ export default function App() {
             }));
             showToast('✅ વ્યવહાર અપડેટ થયો.');
           }}
-          storeSettings={storeSettings}
+          storeSettings={activeStoreSettings}
           showToast={showToast}
         />
       )}
@@ -7074,7 +7221,7 @@ export default function App() {
             showToast('🗑️ બિલ રેકોર્ડ ટ્રેશ બિનમાં ખસેડાયો.');
           }}
           showToast={showToast}
-          storeSettings={storeSettings}
+          storeSettings={activeStoreSettings}
         />
       )}
 
@@ -7089,7 +7236,7 @@ export default function App() {
           expenses={currentExpenses}
           rojmelEntries={currentRojmel}
           khataAccounts={currentKhataAccounts}
-          storeSettings={storeSettings}
+          storeSettings={activeStoreSettings}
           onDeleteExpense={(expenseId, title) => {
             const exp = currentExpenses.find(e => e.id === expenseId);
             setDeleteConfirmTarget({
@@ -7111,10 +7258,14 @@ export default function App() {
             });
           }}
           onClearAllExpenses={() => {
+            const idsToDelete = new Set((currentExpenses || []).map(e => e?.id).filter(Boolean) as string[]);
+            if (idsToDelete.size > 0) saveDeletedIds(currentExpensesLocalKey, idsToDelete);
             getActiveExpensesSetter()([]);
             showToast('🧹 તમામ ખર્ચ એન્ટ્રીઓ સાફ થઈ ગઈ!');
           }}
           onClearAllPurchases={() => {
+            const idsToDelete = new Set((currentPurchases || []).map(p => p?.id).filter(Boolean) as string[]);
+            if (idsToDelete.size > 0) saveDeletedIds(currentPurchasesLocalKey, idsToDelete);
             getActivePurchasesSetter()([]);
             showToast('🧹 તમામ ખરીદી બિલ્સ સાફ થઈ ગયા!');
           }}
@@ -7129,7 +7280,7 @@ export default function App() {
           orders={currentOrders}
           expenses={currentExpenses}
           rojmelEntries={currentRojmel}
-          storeSettings={storeSettings}
+          storeSettings={activeStoreSettings}
           showToast={showToast}
         />
       )}
@@ -7188,14 +7339,14 @@ export default function App() {
             <div className="flex items-center gap-2">
               <span className="text-xl">🏪</span>
               <h3 className="font-black text-sm text-orange-400">
-                {storeSettings.storeNameGu}
+                {activeStoreSettings.storeNameGu}
               </h3>
             </div>
             <p className="text-[11px] text-neutral-300">
-              {storeSettings.storeNameEn}
+              {activeStoreSettings.storeNameEn}
             </p>
             <p className="text-[10px] text-neutral-400">
-              {storeSettings.tagline} • સંચાલક: {storeSettings.ownerName}
+              {activeStoreSettings.tagline} • સંચાલક: {activeStoreSettings.ownerName}
             </p>
           </div>
 
@@ -7254,7 +7405,7 @@ export default function App() {
         </div>
 
         <div className="max-w-[1550px] mx-auto border-t border-blue-900/60 mt-6 pt-4 text-center text-[10px] text-neutral-400">
-          © 2026 {storeSettings.storeNameEn}. All Rights Reserved. • Powered by AI Studio
+          © 2026 {activeStoreSettings.storeNameEn}. All Rights Reserved. • Powered by AI Studio
         </div>
       </footer>
 
@@ -7270,7 +7421,7 @@ export default function App() {
           cartQuantity={cart.find(c => c.product.id === selectedProductForModal.id)?.quantity || 0}
           relatedProducts={currentPosItems.filter(p => p.category === selectedProductForModal.category && p.id !== selectedProductForModal.id).slice(0, 4)}
           onSelectProduct={(p) => setSelectedProductForModal(p)}
-          storeSettings={storeSettings}
+          storeSettings={activeStoreSettings}
           isAdminUnlocked={isAdminUnlocked}
         />
       )}
@@ -7444,7 +7595,7 @@ export default function App() {
       {/* DEDICATED GeM PORTAL BILL GENERATOR MODAL */}
       {showGemBillModal && (
         <GemBillGeneratorModal
-          storeSettings={storeSettings}
+          storeSettings={activeStoreSettings}
           orders={currentOrders}
           onSaveOrder={(newOrder) => {
             getActiveOrdersSetter()(prev => [newOrder, ...prev.filter(o => o.id !== newOrder.id)]);
@@ -7457,7 +7608,7 @@ export default function App() {
       {/* 5-FIRM MULTI-VENDOR TENDER QUOTATION MODAL */}
       {showMultiQuotationModal && (
         <MultiQuotationModal
-          storeSettings={storeSettings}
+          storeSettings={activeStoreSettings}
           onClose={() => setShowMultiQuotationModal(false)}
           showToast={showToast}
         />
@@ -7481,7 +7632,7 @@ export default function App() {
           showToast(`✅ સ્ટોક સફળતાપૂર્વક અપડેટ થયો (${newStock})`);
         }}
         showToast={showToast}
-        storeSettings={storeSettings}
+        storeSettings={activeStoreSettings}
         isAdminUnlocked={isAdminUnlocked}
       />
 
@@ -7492,7 +7643,7 @@ export default function App() {
           onClose={() => setShowBusinessReportsModal(false)}
           orders={currentOrders}
           products={currentPosItems}
-          storeSettings={storeSettings}
+          storeSettings={activeStoreSettings}
           storeLabel={currentStoreLabel}
           storeFileSlug={storeFileSlug}
           showToast={showToast}

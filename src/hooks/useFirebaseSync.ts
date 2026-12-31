@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { doc, setDoc, getDoc, writeBatch, onSnapshot } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { db, auth, isAdminAuthUser } from '../lib/firebase';
 import { idbSet, idbGet } from '../lib/idbStore';
 import {
   syncProductImagesToCloud,
@@ -8,6 +8,18 @@ import {
   hydrateStoreSettingsMediaFromCloud,
   isValidImageStr
 } from '../lib/productImageSync';
+
+// Exact mirror of firestore.rules isPublicStoreDoc() — everything else is STRICTLY Admin-Only!
+export function isPublicStoreDocName(docName: string): boolean {
+  return (
+    docName === 'products' ||
+    docName === 'storeSettings' ||
+    docName === 'product_images_meta' ||
+    /^product_images_\d+$/.test(docName) ||
+    docName === 'store_settings_media_meta' ||
+    /^store_settings_media_\d+$/.test(docName)
+  );
+}
 
 // Global Quota & Resource Exhaustion Backoff Tracker
 const QUOTA_EXHAUSTED_KEY = 'prisha_firestore_quota_exhausted_until';
@@ -292,6 +304,10 @@ const activeWriteOperations: Record<string, boolean> = {};
 
 export async function executeBatchedFirestoreWrites(onSyncStatusChange?: (docName: string, isWriting: boolean) => void): Promise<void> {
   if (isQuotaExhausted()) return;
+  // Zero-Trust guard: never attempt Firestore writes to store_data unless verified owner is signed in
+  if (!isAdminAuthUser(auth.currentUser)) {
+    return;
+  }
 
   // Only pick documents that are NOT currently in flight so rapid clicks serialize cleanly
   // and an older setDoc can NEVER finish after and overwrite a newer stock value.
@@ -317,7 +333,20 @@ export async function executeBatchedFirestoreWrites(onSyncStatusChange?: (docNam
 
       if (docName === 'storeSettings' && item.data && typeof item.data === 'object') {
         const preparedSettings = await syncStoreSettingsMediaToCloud(item.data);
-        sanitized = sanitizeForFirestore(preparedSettings, false);
+        // Strip private passwords BEFORE saving public store_data/storeSettings!
+        const { adminPassword, secondaryPasswords, ...publicSettingsOnly } = preparedSettings;
+        if (adminPassword !== undefined || secondaryPasswords !== undefined) {
+          setDoc(
+            doc(db, 'store_private', 'security'),
+            {
+              ...(adminPassword !== undefined ? { adminPassword } : {}),
+              ...(secondaryPasswords !== undefined ? { secondaryPasswords } : {}),
+              updatedAt: Date.now()
+            },
+            { merge: true }
+          ).catch(() => {});
+        }
+        sanitized = sanitizeForFirestore(publicSettingsOnly, false);
       } else {
         // Only the main General store owns the shared sharded product_images_* docs so other stores cannot overwrite them
         if (docName === 'products' && Array.isArray(item.data)) {
@@ -811,8 +840,11 @@ export function useFirebaseSync<T>(docName: string, localKey: string, initialDat
       });
     };
 
+    const isPublicDoc = isPublicStoreDocName(docName);
+
     const syncDocFromCloud = async () => {
       if (isQuotaExhausted()) return;
+      if (!isPublicDoc && !isAdminAuthUser(auth.currentUser)) return;
       if (activeWriteOperations[docName] || pendingWrites[docName]) return;
 
       setIsSyncing(true);
@@ -832,35 +864,53 @@ export function useFirebaseSync<T>(docName: string, localKey: string, initialDat
     // Real-time live listener for BOTH products & orders so stock and new online orders appear instantly (~1s) across PC, Mobile, Vercel & Netlify
     const useLiveListener = isProducts || isOrders;
     let unsubscribeLive: (() => void) | null = null;
-    if (useLiveListener && !isQuotaExhausted()) {
-      unsubscribeLive = onSnapshot(
-        docRef,
-        (snapshot) => {
-          setLastSyncTime(Date.now());
-          if (!snapshot.exists()) return;
-          if (activeWriteOperations[docName] || pendingWrites[docName]) return;
-          if (snapshot.metadata.hasPendingWrites) return;
-          applyCloudSnapshot(snapshot.data()).catch(() => {});
-        },
-        (err) => {
-          handleQuotaError(err);
-        }
-      );
-    } else {
-      syncDocFromCloud();
-    }
+
+    const attachOrRefreshListener = () => {
+      if (unsubscribeLive) {
+        unsubscribeLive();
+        unsubscribeLive = null;
+      }
+      if (!isPublicDoc && !isAdminAuthUser(auth.currentUser)) return;
+      if (useLiveListener && !isQuotaExhausted()) {
+        unsubscribeLive = onSnapshot(
+          docRef,
+          (snapshot) => {
+            setLastSyncTime(Date.now());
+            if (!snapshot.exists()) return;
+            if (activeWriteOperations[docName] || pendingWrites[docName]) return;
+            if (snapshot.metadata.hasPendingWrites) return;
+            applyCloudSnapshot(snapshot.data()).catch(() => {});
+          },
+          (err) => {
+            handleQuotaError(err);
+          }
+        );
+      } else {
+        syncDocFromCloud();
+      }
+    };
+
+    attachOrRefreshListener();
 
     // Other collections poll every 120s; products & orders rely on live onSnapshot + manual/focus sync
     const pollInterval = useLiveListener ? null : setInterval(syncDocFromCloud, 120 * 1000);
     const handleFocusOrVisible = () => syncDocFromCloud();
+    const handleAdminAuthChanged = () => {
+      attachOrRefreshListener();
+      if (isAdminAuthUser(auth.currentUser)) {
+        executeBatchedFirestoreWrites();
+      }
+    };
     window.addEventListener('focus', handleFocusOrVisible);
     window.addEventListener('prisha_force_cloud_sync', handleFocusOrVisible);
+    window.addEventListener('prisha_admin_auth_changed', handleAdminAuthChanged);
 
     return () => {
       if (unsubscribeLive) unsubscribeLive();
       if (pollInterval) clearInterval(pollInterval);
       window.removeEventListener('focus', handleFocusOrVisible);
       window.removeEventListener('prisha_force_cloud_sync', handleFocusOrVisible);
+      window.removeEventListener('prisha_admin_auth_changed', handleAdminAuthChanged);
     };
   }, [docName, localKey, isProducts, isOrders, isSettings]);
 

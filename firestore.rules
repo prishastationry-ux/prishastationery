@@ -1,8 +1,124 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    // 1. Default-Deny Safety Net (Zero-Trust)
     match /{document=**} {
-      allow read, write: if true;
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Primitive Helpers
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'prishastationry@gmail.com';
+    }
+
+    // Only non-sensitive storefront catalog and display media docs are publicly readable.
+    // All orders, accounting, expenses, purchases, rojmel, khata, bank, shop bills, trash,
+    // stats, printJobs, online services, and ALL prof_* / prof_v2_* docs are STRICTLY ADMIN-ONLY.
+    function isPublicStoreDoc(docId) {
+      return docId == 'products'
+        || docId == 'storeSettings'
+        || docId == 'product_images_meta'
+        || docId.matches('^product_images_[0-9]+$')
+        || docId == 'store_settings_media_meta'
+        || docId.matches('^store_settings_media_[0-9]+$');
+    }
+
+    function isValidPublicOrder(data) {
+      return data.keys().hasAll(['id', 'customerName', 'mobile', 'items', 'total'])
+        && data.keys().hasOnly([
+          'id', 'invoiceNo', 'date', 'customerName', 'mobile', 'address',
+          'items', 'attachedFiles', 'subtotal', 'discount', 'tax', 'total',
+          'paymentMode', 'paymentStatus', 'paymentDetails', 'paymentScreenshot',
+          'orderType', 'orderStatus', 'statusUpdatedAt', 'notes', 'createdAt',
+          'deliveryCharge', 'deliveryType', 'packageWeightKg', 'platformFee',
+          'packingCharge', 'otherFee', 'otherFeeLabel', 'state', 'district',
+          'taluka', 'village', 'pincode', 'profit', 'timestamp'
+        ])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.customerName is string && data.customerName.size() > 0 && data.customerName.size() <= 150
+        && data.mobile is string && data.mobile.size() >= 6 && data.mobile.size() <= 30
+        && data.items is list && data.items.size() > 0 && data.items.size() <= 100
+        && data.total is number && data.total >= 0 && data.total <= 10000000
+        && (!('address' in data) || (data.address is string && data.address.size() <= 600))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 600))
+        && (!('invoiceNo' in data) || (data.invoiceNo is string && data.invoiceNo.size() <= 64))
+        && (!('date' in data) || (data.date is string && data.date.size() <= 64))
+        && (!('paymentMode' in data) || (data.paymentMode is string && data.paymentMode.size() <= 40))
+        && (!('paymentStatus' in data) || (data.paymentStatus is string && data.paymentStatus.size() <= 40))
+        && (!('orderType' in data) || (data.orderType is string && data.orderType.size() <= 20))
+        && (!('orderStatus' in data) || (data.orderStatus is string && data.orderStatus.size() <= 30));
+    }
+
+    function isValidPrintFileMeta(data) {
+      return data.keys().hasAll(['id', 'fileName', 'fileSize', 'uploadedAt'])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.fileName is string && data.fileName.size() > 0 && data.fileName.size() <= 255
+        && data.fileSize is number && data.fileSize >= 0 && data.fileSize <= 5368709120
+        && data.uploadedAt is number
+        && (!('fileType' in data) || (data.fileType is string && data.fileType.size() <= 150))
+        && (!('totalChunks' in data) || (data.totalChunks is number && data.totalChunks >= 0 && data.totalChunks <= 20000));
+    }
+
+    function isValidPrintChunk(data) {
+      return data.keys().hasAll(['fileId', 'chunkIndex', 'totalChunks', 'chunkSize', 'createdAt'])
+        && data.keys().hasOnly(['fileId', 'chunkIndex', 'totalChunks', 'chunkBytes', 'chunkSize', 'createdAt'])
+        && data.fileId is string && data.fileId.size() > 0 && data.fileId.size() <= 128
+        && data.chunkIndex is number && data.chunkIndex >= 0 && data.chunkIndex < 20000
+        && data.totalChunks is number && data.totalChunks > 0 && data.totalChunks <= 20000
+        && data.chunkSize is number && data.chunkSize >= 0 && data.chunkSize <= 1048576
+        && data.createdAt is number;
+    }
+
+    // 3. Store Data Collection: Public Catalog (get-only) vs Admin-Only Private Business Data
+    match /store_data/{docId} {
+      allow get: if isValidId(docId) && (isPublicStoreDoc(docId) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if isValidId(docId) && isAdmin();
+    }
+
+    // 4. Owner-Only Private Security Settings (passwords never exposed to public)
+    match /store_private/{docId} {
+      allow get, list, create, update, delete: if isValidId(docId) && isAdmin();
+    }
+
+    // 5. Write-Only Dropbox for Customer Online Orders (ZERO public read/list/leak!)
+    match /public_orders/{orderId} {
+      allow create: if isValidId(orderId) && isValidPublicOrder(request.resource.data);
+      allow get, list, update, delete: if isAdmin();
+    }
+
+    // 6. Customer Print File Metadata: Create-only for customers; Read/List/Delete strictly Admin-Only
+    match /print_files/{fileId} {
+      allow create: if isValidId(fileId) && isValidPrintFileMeta(request.resource.data);
+      allow update: if isValidId(fileId) && (
+        isAdmin() || (
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['submitted'])
+          && request.resource.data.submitted == true
+        )
+      );
+      allow get, list, delete: if isAdmin();
+    }
+
+    // 7. Customer Print File Binary Chunks: Create-only for customers; Read/List/Update/Delete strictly Admin-Only
+    match /print_file_chunks/{chunkId} {
+      allow create: if isValidId(chunkId) && isValidPrintChunk(request.resource.data);
+      allow get, list, update, delete: if isAdmin();
+    }
+
+    // 8. Connectivity check path (always denied)
+    match /test/connection {
+      allow read, write: if false;
     }
   }
 }

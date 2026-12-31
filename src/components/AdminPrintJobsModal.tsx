@@ -29,7 +29,7 @@ import {
   Smartphone
 } from 'lucide-react';
 import { collection, onSnapshot } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { db, auth, isAdminAuthUser } from '../lib/firebase';
 import { CustomerUploadQrModal } from './CustomerUploadQrModal';
 import { PrintJobRecord, PrintJobFile, StoreSettings, OrderRecord, BillItem } from '../types';
 import {
@@ -77,21 +77,41 @@ export const AdminPrintJobsModal: React.FC<AdminPrintJobsModalProps> = ({
   const [internalCloudFiles, setInternalCloudFiles] = useState<any[]>([]);
 
   // Continuous real-time listener for files uploaded directly to cloud storage (collection 'print_files')
+  // Gated on verified Admin Google auth so unauthenticated/customer sessions never query private print_files.
   useEffect(() => {
-    const unsub = onSnapshot(collection(db, 'print_files'), (snap) => {
-      const files: any[] = [];
-      snap.forEach(doc => {
-        const data = doc.data();
-        if (data && !isPurgedOrDeletedCloudFile({ ...data, id: doc.id })) {
-          files.push({ ...data, id: doc.id });
-        }
+    let unsub: (() => void) | null = null;
+
+    const attach = () => {
+      if (unsub) {
+        unsub();
+        unsub = null;
+      }
+      if (!isAdminAuthUser(auth.currentUser)) {
+        setInternalCloudFiles([]);
+        return;
+      }
+      unsub = onSnapshot(collection(db, 'print_files'), (snap) => {
+        const files: any[] = [];
+        snap.forEach(doc => {
+          const data = doc.data();
+          if (data && !isPurgedOrDeletedCloudFile({ ...data, id: doc.id })) {
+            files.push({ ...data, id: doc.id });
+          }
+        });
+        files.sort((a, b) => (b.uploadedAt || 0) - (a.uploadedAt || 0));
+        setInternalCloudFiles(files);
+      }, (err) => {
+        console.warn('print_files sync notice:', err);
       });
-      files.sort((a, b) => (b.uploadedAt || 0) - (a.uploadedAt || 0));
-      setInternalCloudFiles(files);
-    }, (err) => {
-      console.warn('print_files sync notice:', err);
-    });
-    return () => unsub();
+    };
+
+    attach();
+    const handleAuthChanged = () => attach();
+    window.addEventListener('prisha_admin_auth_changed', handleAuthChanged);
+    return () => {
+      window.removeEventListener('prisha_admin_auth_changed', handleAuthChanged);
+      if (unsub) unsub();
+    };
   }, []);
 
   const cloudFiles = (propCloudFiles !== undefined ? propCloudFiles : internalCloudFiles).filter(cf => !isPurgedOrDeletedCloudFile(cf));
@@ -239,6 +259,13 @@ export const AdminPrintJobsModal: React.FC<AdminPrintJobsModalProps> = ({
     job: PrintJobRecord;
   } | null>(null);
   const [showCustomerQrModal, setShowCustomerQrModal] = useState(false);
+  const [confirmDialog, setConfirmDialog] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    danger?: boolean;
+    onConfirm: () => void;
+  } | null>(null);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -584,9 +611,17 @@ export const AdminPrintJobsModal: React.FC<AdminPrintJobsModalProps> = ({
 
   // Generate WhatsApp Invoice Message to Send to Customer
   const handleConfirmPayment = (job: PrintJobRecord) => {
-    if (!window.confirm('શું તમે ખરેખર આ ઓર્ડરનું પેમેન્ટ વેરિફાય કરી લીધું છે? આનાથી ઓર્ડર "કમ્પ્લીટ" ગણાશે.')) return;
-    onUpdateJob(job.id, { status: 'ready', paymentStatus: 'Verified' });
-    showToast('✅ પેમેન્ટ વેરિફાય થયું! ઓર્ડર તૈયાર મોડમાં મૂકાયો છે.');
+    setConfirmDialog({
+      title: 'પેમેન્ટ વેરિફાય કરો',
+      message: 'શું તમે ખરેખર આ ઓર્ડરનું પેમેન્ટ વેરિફાય કરી લીધું છે? આનાથી ઓર્ડર "તૈયાર" ગણાશે.',
+      confirmLabel: 'હા, પેમેન્ટ વેરિફાય કરો',
+      danger: false,
+      onConfirm: () => {
+        onUpdateJob(job.id, { status: 'ready', paymentStatus: 'Verified' });
+        showToast('✅ પેમેન્ટ વેરિફાય થયું! ઓર્ડર તૈયાર મોડમાં મૂકાયો છે.');
+        setConfirmDialog(null);
+      }
+    });
   };
 
   return (
@@ -1235,10 +1270,18 @@ export const AdminPrintJobsModal: React.FC<AdminPrintJobsModalProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  if (window.confirm('શું તમે ખરેખર આ અધૂરા અપલોડ થયેલા ઓર્ડરને ડિલીટ કરવા માંગો છો?')) {
-                    handleDeleteJobWithCloud(missingFileData.job);
-                    setMissingFileData(null);
-                  }
+                  const targetJob = missingFileData.job;
+                  setConfirmDialog({
+                    title: 'અધૂરો ઓર્ડર ડિલીટ કરો',
+                    message: `શું તમે ખરેખર ઓર્ડર #${targetJob.jobNo} (${targetJob.customerName}) ને કાયમી ડિલીટ કરવા માંગો છો?`,
+                    confirmLabel: 'હા, ડિલીટ કરો',
+                    danger: true,
+                    onConfirm: () => {
+                      handleDeleteJobWithCloud(targetJob);
+                      setMissingFileData(null);
+                      setConfirmDialog(null);
+                    }
+                  });
                 }}
                 className="w-full bg-red-100 hover:bg-red-200 text-red-700 font-black py-2.5 px-4 rounded-xl text-xs flex items-center justify-center gap-2 transition cursor-pointer"
               >
@@ -1444,6 +1487,43 @@ export const AdminPrintJobsModal: React.FC<AdminPrintJobsModalProps> = ({
         onClose={() => setShowCustomerQrModal(false)}
         showToast={showToast}
       />
+
+      {/* IN-APP CONFIRMATION DIALOG */}
+      {confirmDialog && (
+        <div className="fixed inset-0 z-100 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-sm w-full p-5 shadow-2xl border border-neutral-200 animate-in zoom-in-95 duration-150">
+            <div className={`w-12 h-12 rounded-2xl flex items-center justify-center mx-auto mb-3 ${confirmDialog.danger ? 'bg-red-100 text-red-600' : 'bg-emerald-100 text-emerald-600'}`}>
+              {confirmDialog.danger ? <AlertTriangle className="w-6 h-6" /> : <CheckCircle className="w-6 h-6" />}
+            </div>
+            <h3 className="text-base font-black text-neutral-900 text-center mb-1.5">
+              {confirmDialog.title}
+            </h3>
+            <p className="text-xs text-neutral-600 text-center mb-5 leading-relaxed font-medium">
+              {confirmDialog.message}
+            </p>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDialog(null)}
+                className="flex-1 bg-neutral-100 hover:bg-neutral-200 text-neutral-700 font-black py-2.5 px-3 rounded-xl text-xs transition cursor-pointer"
+              >
+                રદ કરો
+              </button>
+              <button
+                type="button"
+                onClick={confirmDialog.onConfirm}
+                className={`flex-1 font-black py-2.5 px-3 rounded-xl text-xs text-white transition cursor-pointer shadow-sm ${
+                  confirmDialog.danger
+                    ? 'bg-red-600 hover:bg-red-700'
+                    : 'bg-emerald-600 hover:bg-emerald-700'
+                }`}
+              >
+                {confirmDialog.confirmLabel}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
