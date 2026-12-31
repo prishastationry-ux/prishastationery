@@ -750,7 +750,7 @@ export default function App() {
   });
 
   const getOrderProfit = (o: OrderRecord): number => {
-    if (typeof o.profit === 'number' && !isNaN(o.profit) && o.profit !== 0) {
+    if (typeof o.profit === 'number' && !isNaN(o.profit)) {
       return o.profit;
     }
     let itemsProfit = 0;
@@ -767,7 +767,8 @@ export default function App() {
         itemsProfit += (salePrice - prod.costPrice) * qty;
       }
     });
-    return matchedAnyCost ? itemsProfit : 0;
+    const orderDisc = Number(o.discount) || 0;
+    return matchedAnyCost ? Number((itemsProfit - orderDisc).toFixed(2)) : 0;
   };
 
   let calcTodaySales = 0;
@@ -931,6 +932,8 @@ export default function App() {
   const [posCustomerMobile, setPosCustomerMobile] = useState('');
   const [posPaymentMode, setPosPaymentMode] = useState<'Cash' | 'UPI' | 'બાકી (Credit)' | 'Online'>('Cash');
   const [posDiscount, setPosDiscount] = useState<number>(0);
+  const [posDiscountType, setPosDiscountType] = useState<'rs' | 'pct'>('rs');
+  const [posDiscountNote, setPosDiscountNote] = useState<string>('');
 
   // Dedicated POS in-counter bill items list
   const [posBillItems, setPosBillItems] = useState<{
@@ -2766,6 +2769,13 @@ export default function App() {
     );
   };
 
+  const handlePosUpdateItemPrice = (index: number, newPrice: number) => {
+    const safePrice = isNaN(newPrice) ? 0 : Math.max(0, newPrice);
+    setPosBillItems(prev =>
+      prev.map((item, idx) => (idx === index ? { ...item, price: safePrice } : item))
+    );
+  };
+
   const handlePosRemoveItem = (index: number) => {
     setPosBillItems(prev => prev.filter((_, idx) => idx !== index));
     showToast('🗑️ આઇટમ બિલમાંથી કાઢી નાખી.');
@@ -2776,6 +2786,8 @@ export default function App() {
     setPosCustomerName('');
     setPosCustomerMobile('');
     setPosDiscount(0);
+    setPosDiscountType('rs');
+    setPosDiscountNote('');
     showToast('🧹 બિલ ક્લિયર થઈ ગયું.');
   };
 
@@ -2806,19 +2818,42 @@ export default function App() {
     const orderId = getNextOrderNumber();
     const now = new Date();
     const dateFormatted = `${now.toLocaleDateString('en-GB')} ${now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
-    const billSubtotal = billItems.reduce((sum, item) => sum + item.price * item.qty, 0);
-    const finalTotal = Math.max(0, billSubtotal - posDiscount);
+    const billSubtotal = Number(billItems.reduce((sum, item) => sum + item.price * item.qty, 0).toFixed(2));
+    const rawDiscountRs = posDiscountType === 'pct'
+      ? (billSubtotal * Math.max(0, Number(posDiscount) || 0)) / 100
+      : Math.max(0, Number(posDiscount) || 0);
+    const actualDiscountRs = Number(Math.min(billSubtotal, rawDiscountRs).toFixed(2));
+    const finalTotal = Math.max(0, Number((billSubtotal - actualDiscountRs).toFixed(2)));
     
-    // Calculate profit
-    const totalProfit = billItems.reduce((sum, item) => {
+    // Calculate gross item profit, then subtract actual bill discount for exact net profit
+    const grossProfit = billItems.reduce((sum, item) => {
       if (item.productId) {
         const prod = currentPosItems.find(p => p.id === item.productId);
-        if (prod) {
-          return sum + (Math.max(0, item.price - prod.costPrice) * item.qty);
+        if (prod && typeof prod.costPrice === 'number' && prod.costPrice > 0) {
+          return sum + ((item.price - prod.costPrice) * item.qty);
         }
       }
       return sum + (item.price * item.qty * 0.1); // Fallback 10% profit if custom item
     }, 0);
+    const totalProfit = Number((grossProfit - actualDiscountRs).toFixed(2));
+
+    // Build discount / negotiated-rate note for exact audit history
+    const noteParts: string[] = [];
+    billItems.forEach(item => {
+      if (item.productId) {
+        const prod = currentPosItems.find(p => p.id === item.productId);
+        if (prod && typeof prod.price === 'number' && prod.price > 0 && item.price !== prod.price) {
+          noteParts.push(`${item.name}: ₹${prod.price}→₹${item.price}`);
+        }
+      }
+    });
+    if (actualDiscountRs > 0 && posDiscountType === 'pct' && posDiscount > 0) {
+      noteParts.push(`ડિસ્કાઉન્ટ ${posDiscount}% (-₹${actualDiscountRs})`);
+    }
+    if (posDiscountNote.trim()) {
+      noteParts.push(posDiscountNote.trim());
+    }
+    const finalOrderNotes = noteParts.length > 0 ? noteParts.join(' | ') : undefined;
 
     // Deduct stock for inventory products with updatedAt & audit log
     applyInventoryUpdate(
@@ -2854,9 +2889,11 @@ export default function App() {
         };
       }),
       subtotal: billSubtotal,
-      discount: posDiscount,
+      discount: actualDiscountRs,
       tax: 0,
       total: finalTotal,
+      profit: totalProfit,
+      notes: finalOrderNotes,
       paymentMode: posPaymentMode,
       paymentStatus: posPaymentMode === 'બાકી (Credit)' ? 'બાકી' : 'Paid',
       orderType: 'counter',
@@ -2881,7 +2918,9 @@ export default function App() {
     setPosCustomerName('');
     setPosCustomerMobile('');
     setPosDiscount(0);
-    showToast(`🧾 બિલ #${orderId} જનરેટ થઈ ગયું! (${posPaymentMode})`);
+    setPosDiscountType('rs');
+    setPosDiscountNote('');
+    showToast(`🧾 બિલ #${orderId} જનરેટ થઈ ગયું! (${posPaymentMode}${actualDiscountRs > 0 ? ` • ડિસ્કાઉન્ટ -₹${actualDiscountRs}` : ''})`);
   };
 
   // Export to Excel (Strictly isolated to the active shop with Product-wise Sold & Stock summary!)
@@ -4837,11 +4876,35 @@ export default function App() {
                       ઉપરથી વસ્તુ પસંદ કરી બિલમાં ઉમેરો
                     </p>
                   ) : (
-                    posBillItems.map((item, idx) => (
+                    posBillItems.map((item, idx) => {
+                      const catalogPrice = item.product?.price;
+                      const isRateChanged = typeof catalogPrice === 'number' && catalogPrice > 0 && item.price !== catalogPrice;
+                      return (
                       <div key={item.id} className="p-2 flex items-center justify-between gap-1 text-xs">
                         <div className="min-w-0 flex-1">
                           <p className="font-black text-neutral-900 truncate">{item.name}</p>
-                          <p className="text-[10px] text-neutral-500">₹{item.price} / {item.unit}</p>
+                          <div className="flex items-center gap-1 mt-0.5 flex-wrap">
+                            <span className="text-[10px] font-bold text-neutral-500">₹</span>
+                            <input
+                              type="number"
+                              min="0"
+                              step="any"
+                              value={item.price === 0 ? '' : item.price}
+                              onChange={e => handlePosUpdateItemPrice(idx, parseFloat(e.target.value) || 0)}
+                              title="આ વસ્તુનો ભાવ બદલો (જથ્થાબંધ / ખાસ ભાવ)"
+                              className={`w-14 text-[10px] font-black px-1 py-0.5 rounded border outline-none text-right ${
+                                isRateChanged
+                                  ? 'border-amber-500 bg-amber-50 text-amber-900'
+                                  : 'border-neutral-300 bg-white text-neutral-800 focus:border-blue-600'
+                              }`}
+                            />
+                            <span className="text-[10px] text-neutral-500">/ {item.unit}</span>
+                            {isRateChanged && (
+                              <span className="text-[9px] text-neutral-400 line-through font-bold">
+                                ₹{catalogPrice}
+                              </span>
+                            )}
+                          </div>
                         </div>
 
                         {/* Qty Stepper */}
@@ -4865,8 +4928,8 @@ export default function App() {
                           </button>
                         </div>
 
-                        <span className="font-black text-orange-700 w-14 text-right">
-                          ₹{item.price * item.qty}
+                        <span className="font-black text-orange-700 w-16 text-right">
+                          ₹{Number((item.price * item.qty).toFixed(2))}
                         </span>
 
                         <button
@@ -4878,7 +4941,8 @@ export default function App() {
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
               </div>
@@ -4917,27 +4981,124 @@ export default function App() {
                   ))}
                 </div>
 
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-bold text-neutral-600">ડિસ્કાઉન્ટ (₹):</span>
+                {/* Discount / Less Paid Box (₹ or % + Reason Note) */}
+                <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-2 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-black text-amber-950">ડિસ્કાઉન્ટ / ઓછા લીધા:</span>
+                    <div className="flex items-center gap-1">
+                      <div className="flex rounded-lg overflow-hidden border border-amber-300 bg-white">
+                        <button
+                          type="button"
+                          onClick={() => setPosDiscountType('rs')}
+                          className={`px-2 py-1 text-[11px] font-black cursor-pointer ${
+                            posDiscountType === 'rs' ? 'bg-amber-500 text-black' : 'text-neutral-600 hover:bg-neutral-100'
+                          }`}
+                        >
+                          ₹
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPosDiscountType('pct')}
+                          className={`px-2 py-1 text-[11px] font-black cursor-pointer ${
+                            posDiscountType === 'pct' ? 'bg-amber-500 text-black' : 'text-neutral-600 hover:bg-neutral-100'
+                          }`}
+                        >
+                          %
+                        </button>
+                      </div>
+                      <input
+                        type="number"
+                        min="0"
+                        step="any"
+                        value={posDiscount || ''}
+                        onChange={e => setPosDiscount(Math.max(0, parseFloat(e.target.value) || 0))}
+                        placeholder="0"
+                        className="w-20 text-xs font-black p-1 border border-amber-300 bg-white rounded-lg text-right outline-none focus:border-amber-600"
+                      />
+                      {posDiscount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPosDiscount(0);
+                            setPosDiscountNote('');
+                          }}
+                          className="text-red-500 hover:text-red-700 text-xs font-black px-1 cursor-pointer"
+                          title="ડિસ્કાઉન્ટ હટાવો"
+                        >
+                          ✕
+                        </button>
+                      )}
+                    </div>
+                  </div>
                   <input
-                    type="number"
-                    value={posDiscount || ''}
-                    onChange={e => setPosDiscount(Number(e.target.value) || 0)}
-                    placeholder="0"
-                    className="w-24 text-xs font-black p-1.5 border border-neutral-300 rounded-lg text-right outline-none"
+                    type="text"
+                    value={posDiscountNote}
+                    onChange={e => setPosDiscountNote(e.target.value)}
+                    placeholder="કારણ: જથ્થાબંધ ભાવ / ગ્રાહકે ઓછા આપ્યા / રાઉન્ડ ઓફ"
+                    className="w-full text-[11px] font-bold px-2 py-1 border border-amber-200 bg-white rounded-lg outline-none focus:border-amber-500"
                   />
                 </div>
 
                 {(() => {
-                  const billSub = posBillItems.length > 0
-                    ? posBillItems.reduce((s, i) => s + i.price * i.qty, 0)
-                    : cartTotalAmount;
+                  const activeItemsForSummary = posBillItems.length > 0
+                    ? posBillItems.map(i => ({ price: i.price, qty: i.qty, product: i.product }))
+                    : cart.map(c => ({ price: c.product.price, qty: c.quantity, product: c.product }));
+                  const billSub = Number(activeItemsForSummary.reduce((s, i) => s + i.price * i.qty, 0).toFixed(2));
+                  const rawDisc = posDiscountType === 'pct'
+                    ? (billSub * Math.max(0, Number(posDiscount) || 0)) / 100
+                    : Math.max(0, Number(posDiscount) || 0);
+                  const actualDisc = Number(Math.min(billSub, rawDisc).toFixed(2));
+                  const finalPayable = Math.max(0, Number((billSub - actualDisc).toFixed(2)));
+                  const grossProf = activeItemsForSummary.reduce((s, i) => {
+                    if (i.product && typeof i.product.costPrice === 'number' && i.product.costPrice > 0) {
+                      return s + ((i.price - i.product.costPrice) * i.qty);
+                    }
+                    return s + (i.price * i.qty * 0.1);
+                  }, 0);
+                  const netBillProfit = Number((grossProf - actualDisc).toFixed(2));
+                  const rateSavings = activeItemsForSummary.reduce((s, i) => {
+                    if (i.product && typeof i.product.price === 'number' && i.product.price > i.price) {
+                      return s + ((i.product.price - i.price) * i.qty);
+                    }
+                    return s;
+                  }, 0);
+
                   return (
-                    <div className="border-t pt-2 flex items-center justify-between font-black text-sm">
-                      <span>ચૂકવવાપાત્ર:</span>
-                      <span className="text-base text-orange-700">
-                        ₹{Math.max(0, billSub - posDiscount)}/-
-                      </span>
+                    <div className="border-t pt-2 space-y-1">
+                      {(actualDisc > 0 || rateSavings > 0) && (
+                        <div className="flex items-center justify-between text-[11px] font-bold text-neutral-600">
+                          <span>કુલ રકમ:</span>
+                          <span>₹{billSub}</span>
+                        </div>
+                      )}
+                      {rateSavings > 0 && (
+                        <div className="flex items-center justify-between text-[10px] font-bold text-amber-700">
+                          <span>ભાવમાં ઓછા કર્યા:</span>
+                          <span>-₹{Number(rateSavings.toFixed(2))}</span>
+                        </div>
+                      )}
+                      {actualDisc > 0 && (
+                        <div className="flex items-center justify-between text-[11px] font-black text-red-600">
+                          <span>
+                            ડિસ્કાઉન્ટ / ઓછા લીધા{posDiscountType === 'pct' && posDiscount > 0 ? ` (${posDiscount}%)` : ''}:
+                          </span>
+                          <span>-₹{actualDisc}</span>
+                        </div>
+                      )}
+                      <div className="flex items-center justify-between font-black text-sm">
+                        <span>ચૂકવવાપાત્ર:</span>
+                        <span className="text-base text-orange-700">
+                          ₹{finalPayable}/-
+                        </span>
+                      </div>
+                      {activeItemsForSummary.length > 0 && (
+                        <div className="flex items-center justify-between text-[10px] font-black pt-0.5">
+                          <span className="text-neutral-500">આ બિલનો નફો:</span>
+                          <span className={netBillProfit >= 0 ? 'text-emerald-700' : 'text-red-600'}>
+                            {netBillProfit >= 0 ? `+₹${netBillProfit}` : `-₹${Math.abs(netBillProfit)}`}
+                          </span>
+                        </div>
+                      )}
                     </div>
                   );
                 })()}
@@ -5106,6 +5267,20 @@ export default function App() {
                           <p className="font-bold text-neutral-500 mt-0.5">
                             📍 <strong>સરનામું:</strong> {o.address}
                           </p>
+                        )}
+                        {(Number(o.discount) > 0 || o.notes) && (
+                          <div className="mt-1 pt-1 border-t border-neutral-100 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] font-black">
+                            {Number(o.discount) > 0 && (
+                              <span className="text-red-600">
+                                🏷️ ડિસ્કાઉન્ટ / ઓછા લીધા: -₹{Number(o.discount)} (મૂળ ₹{Number(o.subtotal || (Number(o.total) + Number(o.discount)))})
+                              </span>
+                            )}
+                            {o.notes && (
+                              <span className="text-amber-800">
+                                📝 નોંધ: {o.notes}
+                              </span>
+                            )}
+                          </div>
                         )}
                       </div>
 
