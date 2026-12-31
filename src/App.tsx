@@ -90,11 +90,12 @@ import { BannerSlider } from './components/BannerSlider';
 import { StoryWidget } from './components/StoryWidget';
 import { ProductDetailModal } from './components/ProductDetailModal';
 import { StockPopupModal } from './components/StockPopupModal';
+import { BusinessReportsModal, ReportTab } from './components/BusinessReportsModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { getItemReviewStats } from './utils/reviewHelper';
 import { RojmelEntry, KhataAccount, KhataTransaction } from './types';
-import { useFirebaseSync, isQuotaExhausted, handleQuotaError, getDeletedIds, saveDeletedIds, executeBatchedFirestoreWrites, forceCloudSyncAll, clearAllDeletedIds, safeLocalStorageSet, mergeProductsByTimestamp } from './hooks/useFirebaseSync';
+import { useFirebaseSync, isQuotaExhausted, handleQuotaError, getDeletedIds, saveDeletedIds, removeDeletedId, executeBatchedFirestoreWrites, forceCloudSyncAll, clearAllDeletedIds, safeLocalStorageSet, mergeProductsByTimestamp } from './hooks/useFirebaseSync';
 import { idbSet } from './lib/idbStore';
 import { recordStockChanges } from './lib/stockLedger';
 import {
@@ -312,9 +313,14 @@ export default function App() {
   const [viewingScreenshot, setViewingScreenshot] = useState<string | null>(null);
   const [adminOrderFilter, setAdminOrderFilter] = useState<'pending' | 'completed' | 'online' | 'counter' | 'all'>('pending');
 
-  // Trash / Recycle Bin State
+  // Trash / Recycle Bin State (100% separate per shop!)
   const [showTrashModal, setShowTrashModal] = useState<boolean>(false);
   const [trashList, setTrashList] = useFirebaseSync<TrashRecord[]>('trash', 'prisha_trash_v4', []);
+  const [professionalTrashList, setProfessionalTrashList] = useFirebaseSync<TrashRecord[]>('prof_v2_trash', 'prisha_prof_v2_trash_v1', []);
+
+  // Business Reports & Bazaar Market Print Sheet Modal State
+  const [showBusinessReportsModal, setShowBusinessReportsModal] = useState<boolean>(false);
+  const [businessReportsInitialTab, setBusinessReportsInitialTab] = useState<ReportTab>('sales');
 
   // Bill Settings & Customization Modal State
   const [showBillSettingsModal, setShowBillSettingsModal] = useState<boolean>(false);
@@ -323,7 +329,7 @@ export default function App() {
   const [deleteConfirmTarget, setDeleteConfirmTarget] = useState<DeleteTargetInfo | null>(null);
 
 
-  // SHOP & STORE MODE: 'general' (General Store) vs 'professional' ('Prisha' Professional Shop Copy with separate inventory & hisab)
+  // SHOP & STORE MODE: 'general' (General Store) vs 'professional' ('Prisha' Professional Shop - 100% independent clean v2 store starting at 0!)
   const [activeShopMode, setActiveShopMode] = useState<'general' | 'professional'>('general');
   const [showPrishaLoginModal, setShowPrishaLoginModal] = useState<boolean>(false);
   const [prishaLoginPassword, setPrishaLoginPassword] = useState<string>('');
@@ -331,55 +337,70 @@ export default function App() {
 
   const [activeStoreMode, setActiveStoreMode] = useState<'regular' | 'gst'>('regular');
 
-  // General Store Products & GST Store Products
+  // General Store Products & GST Store Products (UNTOUCHED!)
   const [posItems, setPosItems, isPosSyncing, lastPosSync, isPosWriting] = useFirebaseSync<ProductItem[]>('products', 'prisha_products_v4', INITIAL_PRODUCTS);
   const [gstPosItems, setGstPosItems] = useFirebaseSync<ProductItem[]>('gst_products', 'prisha_gst_products_v1', []);
-  
-  // Professional "Prisha" Shop Independent Store Products & Inventory Copy
-  const [professionalPosItems, setProfessionalPosItems] = useFirebaseSync<ProductItem[]>('prof_products', 'prisha_prof_products_v1', INITIAL_PRODUCTS);
-  const [professionalGstPosItems, setProfessionalGstPosItems] = useFirebaseSync<ProductItem[]>('prof_gst_products', 'prisha_prof_gst_products_v1', []);
 
-  // Business Statistics State
-  // Business Statistics State
+  // Professional "Prisha" Shop Independent Store Products & Inventory (FRESH v2 KEYS, ALWAYS STARTS AT 0!)
+  const [professionalPosItems, setProfessionalPosItems] = useFirebaseSync<ProductItem[]>('prof_v2_products', 'prisha_prof_v2_products_v1', []);
+  const [professionalGstPosItems, setProfessionalGstPosItems] = useFirebaseSync<ProductItem[]>('prof_v2_gst_products', 'prisha_prof_v2_gst_products_v1', []);
+
+  // Business Statistics State (100% separate per shop)
   const [stats, setStats] = useFirebaseSync<BusinessStats>('stats', 'prisha_stats_v4', INITIAL_STATS);
-  const [professionalStats, setProfessionalStats] = useFirebaseSync<BusinessStats>('prof_stats', 'prisha_prof_stats_v1', INITIAL_STATS);
+  const [professionalStats, setProfessionalStats] = useFirebaseSync<BusinessStats>('prof_v2_stats', 'prisha_prof_v2_stats_v1', INITIAL_STATS);
   const currentStats = (activeShopMode === 'professional' ? professionalStats : stats) || INITIAL_STATS;
   const getActiveStatsSetter = () => activeShopMode === 'professional' ? setProfessionalStats : setStats;
 
-  // Orders & Invoices State (General vs Professional vs GST)
+  // Orders & Invoices State (General vs Professional vs GST - 100% isolated, Professional starts at 0!)
   const [orders, setOrders] = useFirebaseSync<OrderRecord[]>('orders', 'prisha_orders_v4', INITIAL_ORDERS);
   const [gstOrders, setGstOrders] = useFirebaseSync<OrderRecord[]>('gst_orders', 'prisha_gst_orders_v1', []);
-  const [professionalOrders, setProfessionalOrders] = useFirebaseSync<OrderRecord[]>('prof_orders', 'prisha_prof_orders_v1', INITIAL_ORDERS);
-  const [professionalGstOrders, setProfessionalGstOrders] = useFirebaseSync<OrderRecord[]>('prof_gst_orders', 'prisha_prof_gst_orders_v1', []);
+  const [professionalOrders, setProfessionalOrders] = useFirebaseSync<OrderRecord[]>('prof_v2_orders', 'prisha_prof_v2_orders_v1', []);
+  const [professionalGstOrders, setProfessionalGstOrders] = useFirebaseSync<OrderRecord[]>('prof_v2_gst_orders', 'prisha_prof_v2_gst_orders_v1', []);
 
   // Active Getters & Setters for Admin & POS Actions
-  const currentPosItems = (activeShopMode === 'professional' 
-    ? (activeStoreMode === 'gst' ? professionalGstPosItems : professionalPosItems) 
+  const currentPosItems = (activeShopMode === 'professional'
+    ? (activeStoreMode === 'gst' ? professionalGstPosItems : professionalPosItems)
     : (activeStoreMode === 'gst' ? gstPosItems : posItems)) || [];
-  
-  const currentOrders = (activeShopMode === 'professional' 
-    ? (activeStoreMode === 'gst' ? professionalGstOrders : professionalOrders) 
+
+  const currentOrders = (activeShopMode === 'professional'
+    ? (activeStoreMode === 'gst' ? professionalGstOrders : professionalOrders)
     : (activeStoreMode === 'gst' ? gstOrders : orders)) || [];
 
+  const currentTrashList = (activeShopMode === 'professional' ? professionalTrashList : trashList) || [];
+  const currentTrashLocalKey = activeShopMode === 'professional' ? 'prisha_prof_v2_trash_v1' : 'prisha_trash_v4';
+  const getActiveTrashSetter = () => activeShopMode === 'professional' ? setProfessionalTrashList : setTrashList;
+
   const currentOrderCollection = activeShopMode === 'professional'
-    ? (activeStoreMode === 'gst' ? 'prof_gst_orders' : 'prof_orders')
+    ? (activeStoreMode === 'gst' ? 'prof_v2_gst_orders' : 'prof_v2_orders')
     : (activeStoreMode === 'gst' ? 'gst_orders' : 'prisha_orders_v4');
 
   const currentOrderLocalKey = activeShopMode === 'professional'
-    ? (activeStoreMode === 'gst' ? 'prisha_prof_gst_orders_v1' : 'prisha_prof_orders_v1')
+    ? (activeStoreMode === 'gst' ? 'prisha_prof_v2_gst_orders_v1' : 'prisha_prof_v2_orders_v1')
     : (activeStoreMode === 'gst' ? 'prisha_gst_orders_v1' : 'prisha_orders_v4');
 
   const currentProductCollection = activeShopMode === 'professional'
-    ? (activeStoreMode === 'gst' ? 'prof_gst_products' : 'prof_products')
+    ? (activeStoreMode === 'gst' ? 'prof_v2_gst_products' : 'prof_v2_products')
     : (activeStoreMode === 'gst' ? 'gst_products' : 'prisha_products_v4');
 
   const currentProductLocalKey = activeShopMode === 'professional'
-    ? (activeStoreMode === 'gst' ? 'prisha_prof_gst_products_v1' : 'prisha_prof_products_v1')
+    ? (activeStoreMode === 'gst' ? 'prisha_prof_v2_gst_products_v1' : 'prisha_prof_v2_products_v1')
     : (activeStoreMode === 'gst' ? 'prisha_gst_products_v1' : 'prisha_products_v4');
+
+  const currentExpensesLocalKey = activeShopMode === 'professional' ? 'prisha_prof_v2_expenses_v1' : 'prisha_expenses_v5';
+  const currentPurchasesLocalKey = activeShopMode === 'professional' ? 'prisha_prof_v2_purchases_v1' : 'prisha_purchases_v5';
+  const currentRojmelLocalKey = activeShopMode === 'professional' ? 'prisha_prof_v2_rojmel_v1' : 'prisha_rojmel_v1';
+  const currentKhataAccountsLocalKey = activeShopMode === 'professional' ? 'prisha_prof_v2_khata_accounts_v1' : 'prisha_khata_accounts_v2';
+  const currentKhataTxLocalKey = activeShopMode === 'professional' ? 'prisha_prof_v2_khata_tx_v1' : 'prisha_khata_tx_v1';
+  const currentBankEntriesLocalKey = activeShopMode === 'professional' ? 'prisha_prof_v2_bank_entries_v1' : 'prisha_bank_entries_v1';
+  const currentShopBillsLocalKey = activeShopMode === 'professional' ? 'prisha_prof_v2_shop_bills_v1' : 'prisha_shop_bills_v1';
 
   const currentStoreLabel = activeShopMode === 'professional'
     ? (activeStoreMode === 'gst' ? '🏢 Prisha GST' : '🏢 Prisha પ્રોફેશનલ')
     : (activeStoreMode === 'gst' ? '🏛️ જનરલ GST' : '🏪 જનરલ સ્ટોર');
+
+  const storeFileSlug = activeShopMode === 'professional'
+    ? (activeStoreMode === 'gst' ? 'Prisha_Professional_GST' : 'Prisha_Professional')
+    : (activeStoreMode === 'gst' ? 'Prisha_General_GST' : 'Prisha_General');
 
   const isMainGeneralRegularStore = activeShopMode === 'general' && activeStoreMode === 'regular';
 
@@ -502,13 +523,6 @@ export default function App() {
             idbSet('prisha_products_v4', updatedProducts).catch(() => {});
             return updatedProducts;
           });
-          setProfessionalPosItems(prev => {
-            const { updatedProducts, changedCount } = mergeProductImagesIntoList(prev, imageMap);
-            if (changedCount === 0) return prev;
-            safeLocalStorageSet('prof_products', updatedProducts);
-            idbSet('prof_products', updatedProducts).catch(() => {});
-            return updatedProducts;
-          });
         } else {
           // If cloud shards have 0 images yet, but local storage/IndexedDB HAS images, push them to cloud automatically!
           setPosItems(prev => {
@@ -571,9 +585,9 @@ export default function App() {
       });
   }, []);
 
-  // Online Print Jobs & Customer Uploaded Documents
+  // Online Print Jobs & Customer Uploaded Documents (100% separate per shop)
   const [printJobs, setPrintJobs] = useFirebaseSync<PrintJobRecord[]>('printJobs', 'prisha_print_jobs_v1', INITIAL_PRINT_JOBS);
-  const [professionalPrintJobs, setProfessionalPrintJobs] = useFirebaseSync<PrintJobRecord[]>('prof_print_jobs', 'prisha_prof_print_jobs_v1', INITIAL_PRINT_JOBS);
+  const [professionalPrintJobs, setProfessionalPrintJobs] = useFirebaseSync<PrintJobRecord[]>('prof_v2_print_jobs', 'prisha_prof_v2_print_jobs_v1', []);
   const currentPrintJobs = (activeShopMode === 'professional' ? professionalPrintJobs : printJobs) || [];
   const getActivePrintJobsSetter = () => activeShopMode === 'professional' ? setProfessionalPrintJobs : setPrintJobs;
 
@@ -582,29 +596,29 @@ export default function App() {
   const [showCustomerUploadQrModal, setShowCustomerUploadQrModal] = useState<boolean>(false);
   const [showBankCurrentAccountModal, setShowBankCurrentAccountModal] = useState<boolean>(false);
 
-  // Shop Rent, Light Bill, Staff Salary & Overhead Ledger
+  // Shop Rent, Light Bill, Staff Salary & Overhead Ledger (100% separate per shop)
   const [shopBills, setShopBills] = useFirebaseSync<ShopBillRecord[]>('shop_bills', 'prisha_shop_bills_v1', []);
-  const [professionalShopBills, setProfessionalShopBills] = useFirebaseSync<ShopBillRecord[]>('prof_shop_bills', 'prisha_prof_shop_bills_v1', []);
+  const [professionalShopBills, setProfessionalShopBills] = useFirebaseSync<ShopBillRecord[]>('prof_v2_shop_bills', 'prisha_prof_v2_shop_bills_v1', []);
   const currentShopBills = (activeShopMode === 'professional' ? professionalShopBills : shopBills) || [];
   const getActiveShopBillsSetter = () => activeShopMode === 'professional' ? setProfessionalShopBills : setShopBills;
   const [showShopRentModal, setShowShopRentModal] = useState<boolean>(false);
 
-  // Bank & Current Account Ledger (કરન્ટ એકાઉન્ટ પાસબુક & UPI વ્યવહાર)
+  // Bank & Current Account Ledger (100% separate per shop)
   const [bankEntries, setBankEntries] = useFirebaseSync<BankAccountEntry[]>('bank_entries', 'prisha_bank_entries_v1', []);
-  const [professionalBankEntries, setProfessionalBankEntries] = useFirebaseSync<BankAccountEntry[]>('prof_bank_entries', 'prisha_prof_bank_entries_v1', []);
+  const [professionalBankEntries, setProfessionalBankEntries] = useFirebaseSync<BankAccountEntry[]>('prof_v2_bank_entries', 'prisha_prof_v2_bank_entries_v1', []);
 
-  // Expenses & Purchases (General vs Professional)
+  // Expenses & Purchases (General vs Professional - 100% separate!)
   const [expenses, setExpenses] = useFirebaseSync<ExpenseRecord[]>('expenses', 'prisha_expenses_v5', []);
-  const [professionalExpenses, setProfessionalExpenses] = useFirebaseSync<ExpenseRecord[]>('prof_expenses', 'prisha_prof_expenses_v1', []);
+  const [professionalExpenses, setProfessionalExpenses] = useFirebaseSync<ExpenseRecord[]>('prof_v2_expenses', 'prisha_prof_v2_expenses_v1', []);
   const currentExpenses = (activeShopMode === 'professional' ? professionalExpenses : expenses) || [];
   const getActiveExpensesSetter = () => activeShopMode === 'professional' ? setProfessionalExpenses : setExpenses;
 
   const [purchases, setPurchases] = useFirebaseSync<PurchaseRecord[]>('purchases', 'prisha_purchases_v5', []);
-  const [professionalPurchases, setProfessionalPurchases] = useFirebaseSync<PurchaseRecord[]>('prof_purchases', 'prisha_prof_purchases_v1', []);
+  const [professionalPurchases, setProfessionalPurchases] = useFirebaseSync<PurchaseRecord[]>('prof_v2_purchases', 'prisha_prof_v2_purchases_v1', []);
   const currentPurchases = (activeShopMode === 'professional' ? professionalPurchases : purchases) || [];
   const getActivePurchasesSetter = () => activeShopMode === 'professional' ? setProfessionalPurchases : setPurchases;
 
-  // Rojmel (Daily Income/Expense) & Khata (Customer & Supplier Ledger) ERP States (General vs Professional)
+  // Rojmel (Daily Income/Expense) & Khata (Customer & Supplier Ledger) ERP States (100% separate!)
   const [showRojmelModal, setShowRojmelModal] = useState<boolean>(false);
   const [showCaAuditModal, setShowCaAuditModal] = useState<boolean>(false);
   const [showDailyCashClosingModal, setShowDailyCashClosingModal] = useState<boolean>(false);
@@ -613,17 +627,17 @@ export default function App() {
   const [showMultiQuotationModal, setShowMultiQuotationModal] = useState<boolean>(false);
   const [showStockPopupModal, setShowStockPopupModal] = useState<boolean>(false);
   const [selectedProductForModal, setSelectedProductForModal] = useState<ProductItem | null>(null);
-  
+
   const [rojmelEntries, setRojmelEntries] = useFirebaseSync<RojmelEntry[]>('rojmel', 'prisha_rojmel_v1', []);
-  const [professionalRojmelEntries, setProfessionalRojmelEntries] = useFirebaseSync<RojmelEntry[]>('prof_rojmel', 'prisha_prof_rojmel_v1', []);
+  const [professionalRojmelEntries, setProfessionalRojmelEntries] = useFirebaseSync<RojmelEntry[]>('prof_v2_rojmel', 'prisha_prof_v2_rojmel_v1', []);
   const currentRojmel = (activeShopMode === 'professional' ? professionalRojmelEntries : rojmelEntries) || [];
   const getActiveRojmelSetter = () => activeShopMode === 'professional' ? setProfessionalRojmelEntries : setRojmelEntries;
   const currentBankEntries = (activeShopMode === 'professional' ? professionalBankEntries : bankEntries) || [];
   const getActiveBankEntriesSetter = () => activeShopMode === 'professional' ? setProfessionalBankEntries : setBankEntries;
   const [khataAccounts, setKhataAccounts] = useFirebaseSync<KhataAccount[]>('khata_accounts', 'prisha_khata_accounts_v2', []);
   const [khataTransactions, setKhataTransactions] = useFirebaseSync<KhataTransaction[]>('khata_tx', 'prisha_khata_tx_v1', []);
-  const [professionalKhataAccounts, setProfessionalKhataAccounts] = useFirebaseSync<KhataAccount[]>('prof_khata_accounts', 'prisha_prof_khata_accounts_v1', []);
-  const [professionalKhataTransactions, setProfessionalKhataTransactions] = useFirebaseSync<KhataTransaction[]>('prof_khata_tx', 'prisha_prof_khata_tx_v1', []);
+  const [professionalKhataAccounts, setProfessionalKhataAccounts] = useFirebaseSync<KhataAccount[]>('prof_v2_khata_accounts', 'prisha_prof_v2_khata_accounts_v1', []);
+  const [professionalKhataTransactions, setProfessionalKhataTransactions] = useFirebaseSync<KhataTransaction[]>('prof_v2_khata_tx', 'prisha_prof_v2_khata_tx_v1', []);
 
   const currentKhataAccounts = (activeShopMode === 'professional' ? professionalKhataAccounts : khataAccounts) || [];
   const currentKhataTransactions = (activeShopMode === 'professional' ? professionalKhataTransactions : khataTransactions) || [];
@@ -743,13 +757,33 @@ export default function App() {
   let calcYearSales = 0;
 
   (currentOrders || []).forEach(o => {
-    if (!o) return;
+    if (!o || o.orderStatus === 'cancelled') return;
     let time = 0;
-    if (o && o.id && typeof o.id === 'string' && o.id.startsWith('ord-')) {
+    if (o.timestamp && !isNaN(Number(o.timestamp))) {
+      time = Number(o.timestamp);
+    } else if (o.id && typeof o.id === 'string' && o.id.startsWith('ord-')) {
       const parts = o.id.split('-');
-      if (parts[1]) time = parseInt(parts[1], 10);
+      const parsed = parseInt(parts[1], 10);
+      if (!isNaN(parsed) && parsed > 1500000000000) time = parsed;
     }
-    if (!time || isNaN(time)) time = now.getTime(); // fallback
+    if ((!time || isNaN(time)) && o.date) {
+      const datePart = String(o.date).split(',')[0].trim().split(' ')[0].trim();
+      if (datePart.includes('/')) {
+        const dp = datePart.split('/');
+        if (dp.length === 3) {
+          const dNum = parseInt(dp[0], 10);
+          const mNum = parseInt(dp[1], 10) - 1;
+          const yRaw = parseInt(dp[2], 10);
+          const yNum = yRaw < 100 ? 2000 + yRaw : yRaw;
+          const dt = new Date(yNum, mNum, dNum);
+          if (!isNaN(dt.getTime())) time = dt.getTime();
+        }
+      } else {
+        const dt = new Date(o.date);
+        if (!isNaN(dt.getTime())) time = dt.getTime();
+      }
+    }
+    if (!time || isNaN(time)) return;
 
     const orderTotal = Number(o.total || 0);
     if (!isNaN(orderTotal) && orderTotal > 0) {
@@ -879,17 +913,19 @@ export default function App() {
   // Local Storage synchronization
 
 
-  // Recalculate out of stock / low stock count
+  // Recalculate out of stock / low stock count ONLY when values actually change (prevents wasted Firestore writes!)
   useEffect(() => {
     const items = currentPosItems || [];
     const outCount = items.filter(p => p && typeof p.stock === 'number' && p.stock <= 0).length;
     const lowCount = items.filter(p => p && typeof p.stock === 'number' && p.stock > 0 && p.stock <= 5).length;
-    getActiveStatsSetter()(prev => ({
-      ...prev,
-      outOfStock: outCount,
-      lowStock: lowCount
-    }));
-  }, [currentPosItems]);
+    if (currentStats.outOfStock !== outCount || currentStats.lowStock !== lowCount) {
+      getActiveStatsSetter()(prev => ({
+        ...prev,
+        outOfStock: outCount,
+        lowStock: lowCount
+      }));
+    }
+  }, [currentPosItems, activeShopMode]);
 
   // Continuous listener for customer print files uploaded via mobile link QR
   useEffect(() => {
@@ -1022,9 +1058,9 @@ export default function App() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `prisha_stationery_backup_${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `${storeFileSlug}_backup_${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
-    showToast('📤 બેકઅપ ફાઇલ સફળતાપૂર્વક ડાઉનલોડ થઈ ગઈ!');
+    showToast(`📤 ${currentStoreLabel} બેકઅપ ફાઇલ ડાઉનલોડ થઈ ગઈ!`);
   };
 
   const handleImportBackupJson = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1137,33 +1173,32 @@ export default function App() {
     }
 
     // 4. Process Expenses, Purchases, Khata, Rojmel, Bank & Shop Bills STRICTLY for the active shop mode
-    const isProfImport = activeShopMode === 'professional';
     if (data.expenses && Array.isArray(data.expenses)) {
-      safeLocalStorageSet(isProfImport ? 'prisha_prof_expenses_v1' : 'prisha_expenses_v5', data.expenses);
+      safeLocalStorageSet(currentExpensesLocalKey, data.expenses);
       getActiveExpensesSetter()(data.expenses);
     }
     if (data.purchases && Array.isArray(data.purchases)) {
-      safeLocalStorageSet(isProfImport ? 'prisha_prof_purchases_v1' : 'prisha_purchases_v5', data.purchases);
+      safeLocalStorageSet(currentPurchasesLocalKey, data.purchases);
       getActivePurchasesSetter()(data.purchases);
     }
     if (data.rojmelEntries && Array.isArray(data.rojmelEntries)) {
-      safeLocalStorageSet(isProfImport ? 'prisha_prof_rojmel_v1' : 'prisha_rojmel_v1', data.rojmelEntries);
+      safeLocalStorageSet(currentRojmelLocalKey, data.rojmelEntries);
       getActiveRojmelSetter()(data.rojmelEntries);
     }
     if (data.khataAccounts && Array.isArray(data.khataAccounts)) {
-      safeLocalStorageSet(isProfImport ? 'prisha_prof_khata_accounts_v1' : 'prisha_khata_accounts_v2', data.khataAccounts);
+      safeLocalStorageSet(currentKhataAccountsLocalKey, data.khataAccounts);
       getActiveKhataAccountsSetter()(data.khataAccounts);
     }
     if (data.khataTransactions && Array.isArray(data.khataTransactions)) {
-      safeLocalStorageSet(isProfImport ? 'prisha_prof_khata_tx_v1' : 'prisha_khata_tx_v1', data.khataTransactions);
+      safeLocalStorageSet(currentKhataTxLocalKey, data.khataTransactions);
       getActiveKhataTransactionsSetter()(data.khataTransactions);
     }
     if (data.bankEntries && Array.isArray(data.bankEntries)) {
-      safeLocalStorageSet(isProfImport ? 'prisha_prof_bank_entries_v1' : 'prisha_bank_entries_v1', data.bankEntries);
+      safeLocalStorageSet(currentBankEntriesLocalKey, data.bankEntries);
       getActiveBankEntriesSetter()(data.bankEntries);
     }
     if (data.shopBills && Array.isArray(data.shopBills)) {
-      safeLocalStorageSet(isProfImport ? 'prisha_prof_shop_bills_v1' : 'prisha_shop_bills_v1', data.shopBills);
+      safeLocalStorageSet(currentShopBillsLocalKey, data.shopBills);
       getActiveShopBillsSetter()(data.shopBills);
     }
     if (data.storeSettings) {
@@ -1942,17 +1977,21 @@ export default function App() {
     });
   };
 
-  // RESTORE ITEMS FROM TRASH BIN
+  // RESTORE ITEMS FROM TRASH BIN (STRICTLY IN ACTIVE SHOP!)
   const handleRestoreTrashRecord = (record: TrashRecord) => {
+    const activeTrashSetter = getActiveTrashSetter();
     if (record.type === 'product') {
-      const prod: ProductItem = record.data;
+      const prod: ProductItem = { ...record.data, updatedAt: Date.now() };
+      removeDeletedId(currentProductLocalKey, prod.id);
       getActivePosSetter()(prev => [prod, ...prev.filter(p => p.id !== prod.id)]);
-      setTrashList(prev => prev.filter(t => t.id !== record.id));
+      activeTrashSetter(prev => prev.filter(t => t.id !== record.id));
       showToast(`🔄 પ્રોડક્ટ "${prod.nameGu}" સ્ટોકમાં પાછી ઉમેરાઈ ગઈ!`);
     } else if (record.type === 'order') {
-      const ord: OrderRecord = record.data;
+      const ord: OrderRecord = { ...record.data, updatedAt: Date.now() };
+      removeDeletedId(currentOrderLocalKey, ord.id);
+      if (ord.invoiceNo) removeDeletedId(currentOrderLocalKey, ord.invoiceNo);
       getActiveOrdersSetter()(prev => [ord, ...prev.filter(o => o.id !== ord.id)]);
-      
+
       // Re-deduct stock for the restored order with audit log
       applyInventoryUpdate(
         prev =>
@@ -1973,28 +2012,32 @@ export default function App() {
         itemsSold: s.itemsSold + ord.items.reduce((acc, curr) => acc + curr.qty, 0)
       }));
 
-      setTrashList(prev => prev.filter(t => t.id !== record.id));
+      activeTrashSetter(prev => prev.filter(t => t.id !== record.id));
       showToast(`🔄 બિલ #${ord.invoiceNo} ઓર્ડર લિસ્ટમાં પાછું આવી ગયું!`);
     } else if (record.type === 'expense') {
       const exp: ExpenseRecord = record.data;
+      if (exp?.id) removeDeletedId(currentExpensesLocalKey, exp.id);
       getActiveExpensesSetter()(prev => [exp, ...prev.filter(e => e.id !== exp.id)]);
-      setTrashList(prev => prev.filter(t => t.id !== record.id));
+      activeTrashSetter(prev => prev.filter(t => t.id !== record.id));
       showToast(`🔄 ખર્ચ રેકોર્ડ પાછો ઉમેરાઈ ગયો!`);
     } else if (record.type === 'khata_account') {
       const accData = record.data?.account || record.data;
       const txData = record.data?.transactions || [];
       if (accData) {
+        if (accData.id) removeDeletedId(currentKhataAccountsLocalKey, accData.id);
         getActiveKhataAccountsSetter()(prev => [...prev.filter(a => a.id !== accData.id), accData]);
         if (txData && txData.length > 0) {
+          txData.forEach((t: any) => { if (t?.id) removeDeletedId(currentKhataTxLocalKey, t.id); });
           const txIds = new Set(txData.map((t: any) => t.id));
           getActiveKhataTransactionsSetter()(prev => [...prev.filter(t => !txIds.has(t.id)), ...txData]);
         }
-        setTrashList(prev => prev.filter(t => t.id !== record.id));
+        activeTrashSetter(prev => prev.filter(t => t.id !== record.id));
         showToast(`🔄 ખાતું "${accData.name}" પાછું આવી ગયું!`);
       }
     } else if (record.type === 'khata_transaction') {
       const tx = record.data;
       if (tx) {
+        if (tx.id) removeDeletedId(currentKhataTxLocalKey, tx.id);
         getActiveKhataTransactionsSetter()(prev => [...prev.filter(t => t.id !== tx.id), tx]);
         // Re-apply balance
         getActiveKhataAccountsSetter()(prev => prev.map(a => {
@@ -2009,21 +2052,23 @@ export default function App() {
           }
           return a;
         }));
-        setTrashList(prev => prev.filter(t => t.id !== record.id));
+        activeTrashSetter(prev => prev.filter(t => t.id !== record.id));
         showToast(`🔄 ખાતાનો વ્યવહાર પાછો ઉમેરાઈ ગયો!`);
       }
     } else if (record.type === 'rojmel') {
       const entry = record.data;
       if (entry) {
+        if (entry.id) removeDeletedId(currentRojmelLocalKey, entry.id);
         getActiveRojmelSetter()(prev => [...prev.filter(e => e.id !== entry.id), entry]);
-        setTrashList(prev => prev.filter(t => t.id !== record.id));
+        activeTrashSetter(prev => prev.filter(t => t.id !== record.id));
         showToast(`🔄 રોજમેળ એન્ટ્રી પાછી ઉમેરાઈ ગઈ!`);
       }
     } else if (record.type === 'bank_entry') {
       const entry = record.data;
       if (entry) {
+        if (entry.id) removeDeletedId(currentBankEntriesLocalKey, entry.id);
         getActiveBankEntriesSetter()(prev => [...prev.filter(e => e.id !== entry.id), entry]);
-        setTrashList(prev => prev.filter(t => t.id !== record.id));
+        activeTrashSetter(prev => prev.filter(t => t.id !== record.id));
         showToast(`🔄 બેંક એન્ટ્રી પાછી ઉમેરાઈ ગઈ!`);
       }
     }
@@ -2042,7 +2087,7 @@ export default function App() {
 
   // EMPTY ENTIRE TRASH BIN - Opens In-App Modal
   const handleEmptyAllTrash = () => {
-    if (trashList.length === 0) {
+    if (currentTrashList.length === 0) {
       showToast('ℹ️ ટ્રેશ બિન પહેલેથી જ ખાલી છે.');
       return;
     }
@@ -2050,7 +2095,7 @@ export default function App() {
       type: 'all_trash',
       id: 'all',
       title: 'ટ્રેશ બિનની તમામ વસ્તુઓ',
-      subtitle: `કુલ ${trashList.length} આઇટમ્સ કાયમી ડિલીટ થશે`
+      subtitle: `કુલ ${currentTrashList.length} આઇટમ્સ કાયમી ડિલીટ થશે`
     });
   };
 
@@ -2058,6 +2103,7 @@ export default function App() {
   const handleExecuteConfirmedDelete = () => {
     if (!deleteConfirmTarget) return;
 
+    const activeTrashSetter = getActiveTrashSetter();
     const { type, id, data } = deleteConfirmTarget;
     const now = new Date();
     const dateFormatted = `${now.toLocaleDateString('en-GB')} ${now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
@@ -2073,7 +2119,7 @@ export default function App() {
           summary: `ભાવ: ₹${itemToDelete.price} | સ્ટોક: ${itemToDelete.stock} ${itemToDelete.unit} | કેટેગરી: ${itemToDelete.category}`,
           data: itemToDelete
         };
-        setTrashList(prev => [trashRec, ...prev]);
+        activeTrashSetter(prev => [trashRec, ...prev]);
         const remaining = currentPosItems.filter(item => item.id !== id);
         persistProductChanges(remaining, id);
         if (editingItem?.id === id) setEditingItem(null);
@@ -2096,7 +2142,7 @@ export default function App() {
             }),
           { reason: 'બિલ ડિલીટ રીસ્ટોક', refNo: orderToDelete.invoiceNo }
         );
-        
+
         // calculate profit to deduct
         const totalProfitToDeduct = orderToDelete.items.reduce((sum, item) => {
           if (item.productId) {
@@ -2161,12 +2207,13 @@ export default function App() {
 
         getActiveOrdersSetter()(prev => prev.filter(o => o.id !== id && o.invoiceNo !== orderToDelete.invoiceNo));
 
-        setTrashList(prev => [trashRec, ...prev]);
+        activeTrashSetter(prev => [trashRec, ...prev]);
         showToast(`🗑️ બિલ #${orderToDelete.invoiceNo} ડિલીટ થયું અને માલ સ્ટોકમાં જમા થયો!`);
       }
     } else if (type === 'expense') {
       const expToDelete: ExpenseRecord = data || currentExpenses.find(e => e.id === id);
       if (expToDelete) {
+        saveDeletedIds(currentExpensesLocalKey, id);
         const trashRec: TrashRecord = {
           id: `trash-${Date.now()}`,
           type: 'expense',
@@ -2175,13 +2222,14 @@ export default function App() {
           summary: `રકમ: ₹${expToDelete.amount} | કેટેગરી: ${expToDelete.category} | તારીખ: ${expToDelete.date}`,
           data: expToDelete
         };
-        setTrashList(prev => [trashRec, ...prev]);
+        activeTrashSetter(prev => [trashRec, ...prev]);
         getActiveExpensesSetter()(prev => prev.filter(e => e.id !== id));
         showToast(`🗑️ ખર્ચ એન્ટ્રી ટ્રેશ બિનમાં ખસેડાઈ!`);
       }
     } else if (type === 'purchase') {
       const purToDelete: PurchaseRecord = data || currentPurchases.find(p => p.id === id);
       if (purToDelete) {
+        saveDeletedIds(currentPurchasesLocalKey, id);
         const trashRec: TrashRecord = {
           id: `trash-${Date.now()}`,
           type: 'order',
@@ -2190,12 +2238,12 @@ export default function App() {
           summary: `રકમ: ₹${purToDelete.totalAmount} | તારીખ: ${purToDelete.date}`,
           data: purToDelete
         };
-        setTrashList(prev => [trashRec, ...prev]);
+        activeTrashSetter(prev => [trashRec, ...prev]);
         getActivePurchasesSetter()(prev => prev.filter(p => p.id !== id));
         showToast(`🗑️ ખરીદી બિલ #${purToDelete.billNo || ''} ડિલીટ થઈ ગયું!`);
       }
     } else if (type === 'trash_item') {
-      const itemToDelete = trashList.find(t => t.id === id);
+      const itemToDelete = currentTrashList.find(t => t.id === id);
       if (itemToDelete) {
         if (itemToDelete.type === 'order' && itemToDelete.data) {
           const ord = itemToDelete.data as OrderRecord;
@@ -2206,21 +2254,19 @@ export default function App() {
           }
           if (ord.id) markCloudFileAsDeleted(ord.id);
           if (ord.invoiceNo) markCloudFileAsDeleted(ord.invoiceNo);
-          const ordDeleted = getDeletedIds(currentOrderCollection);
+          const ordDeleted = getDeletedIds(currentOrderLocalKey);
           if (ord.id) ordDeleted.add(ord.id);
           if (ord.invoiceNo) ordDeleted.add(ord.invoiceNo);
-          saveDeletedIds(currentOrderCollection, ordDeleted);
+          saveDeletedIds(currentOrderLocalKey, ordDeleted);
         }
-        const trashDeleted = getDeletedIds('prisha_trash_v4');
-        trashDeleted.add(itemToDelete.id);
-        saveDeletedIds('prisha_trash_v4', trashDeleted);
+        saveDeletedIds(currentTrashLocalKey, itemToDelete.id);
       }
-      setTrashList(prev => prev.filter(t => t.id !== id));
+      activeTrashSetter(prev => prev.filter(t => t.id !== id));
       showToast(`❌ આઇટમ કાયમી ધોરણે ડિલીટ થઈ ગઈ.`);
     } else if (type === 'all_trash') {
-      const ordDeleted = getDeletedIds(currentOrderCollection);
-      const trashDeleted = getDeletedIds('prisha_trash_v4');
-      trashList.forEach(item => {
+      const ordDeleted = getDeletedIds(currentOrderLocalKey);
+      const trashDeleted = getDeletedIds(currentTrashLocalKey);
+      currentTrashList.forEach(item => {
         trashDeleted.add(item.id);
         if (item.type === 'order' && item.data) {
           const ord = item.data as OrderRecord;
@@ -2239,9 +2285,9 @@ export default function App() {
           }
         }
       });
-      saveDeletedIds(currentOrderCollection, ordDeleted);
-      saveDeletedIds('prisha_trash_v4', trashDeleted);
-      setTrashList([]);
+      saveDeletedIds(currentOrderLocalKey, ordDeleted);
+      saveDeletedIds(currentTrashLocalKey, trashDeleted);
+      activeTrashSetter([]);
       showToast('🧹 ટ્રેશ બિન આખું ખાલી થઈ ગયું!');
     }
 
@@ -2660,25 +2706,39 @@ export default function App() {
     showToast(`🧾 બિલ #${orderId} જનરેટ થઈ ગયું! (${posPaymentMode})`);
   };
 
-  // Export to Excel
+  // Export to Excel (Strictly isolated to the active shop with Product-wise Sold & Stock summary!)
   const handleExportExcel = () => {
     try {
-      const productData = (currentPosItems || []).filter(Boolean).map((p, index) => ({
-        'ક્રમ': index + 1,
-        'આઇટમ નામ (ગુજરાતી)': p.nameGu,
-        'English Name': p.nameEn,
-        'કેટેગરી': p.category,
-        'વેચાણ ભાવ (₹)': p.price,
-        'ખરીદ ભાવ (₹)': p.costPrice,
-        'હાજર સ્ટોક': p.stock,
-        'એકમ': p.unit
-      }));
+      const soldByProduct = new Map<string, number>();
+      (currentOrders || []).forEach(o => {
+        if (!o || o.orderStatus === 'cancelled') return;
+        (o.items || []).forEach(it => {
+          const k = it.productId || (it.name || '').trim().toLowerCase();
+          soldByProduct.set(k, (soldByProduct.get(k) || 0) + (Number(it.qty) || 0));
+        });
+      });
+
+      const productData = (currentPosItems || []).filter(Boolean).map((p, index) => {
+        const soldQty = soldByProduct.get(p.id) || soldByProduct.get((p.nameGu || '').trim().toLowerCase()) || 0;
+        return {
+          'ક્રમ': index + 1,
+          'આઇટમ નામ (ગુજરાતી)': p.nameGu,
+          'English Name': p.nameEn,
+          'કેટેગરી': p.category,
+          'વેચાયેલ નંગ': soldQty,
+          'હાજર સ્ટોક': p.stock,
+          'ખરીદ ભાવ (આવી ₹)': p.costPrice,
+          'વેચાણ ભાવ (વેચી ₹)': p.price,
+          'એકમ': p.unit
+        };
+      });
 
       const currentOrdersData = (currentOrders || []).filter(Boolean).map(o => ({
         'બિલ નં': o.invoiceNo,
         'તારીખ': o.date,
         'ગ્રાહક': o.customerName,
         'મોબાઇલ': o.mobile,
+        'વસ્તુઓ': (o.items || []).map(it => `${it.name} × ${it.qty}`).join(', '),
         'ચુકવણી પદ્ધતિ (Mode)': o.paymentMode,
         'સ્ટેટસ': o.paymentStatus,
         'કુલ રકમ (₹)': o.total
@@ -2687,10 +2747,10 @@ export default function App() {
       const wb = XLSX.utils.book_new();
       const wsP = XLSX.utils.json_to_sheet(productData);
       const wsO = XLSX.utils.json_to_sheet(currentOrdersData);
-      XLSX.utils.book_append_sheet(wb, wsP, 'સ્ટોક ઇન્વેન્ટરી');
-      XLSX.utils.book_append_sheet(wb, wsO, 'બિલ હિસ્ટ્રી');
-      XLSX.writeFile(wb, `Prisha_Stationery_Data_${new Date().toISOString().slice(0, 10)}.xlsx`);
-      showToast('📊 Excel રિપોર્ટ ડાઉનલોડ થઈ ગયો!');
+      XLSX.utils.book_append_sheet(wb, wsP, 'સ્ટોક & બજાર શીટ');
+      XLSX.utils.book_append_sheet(wb, wsO, 'બિલ & ગ્રાહક હિસાબ');
+      XLSX.writeFile(wb, `${storeFileSlug}_Data_${new Date().toISOString().slice(0, 10)}.xlsx`);
+      showToast(`📊 ${currentStoreLabel} Excel રિપોર્ટ ડાઉનલોડ થઈ ગયો!`);
     } catch (e) {
       console.error(e);
       showToast('❌ Excel ડાઉનલોડમાં ભૂલ આવી.');
@@ -3291,13 +3351,17 @@ export default function App() {
                 const correctPass = storeSettings.adminPassword || 'Bharat@1994';
                 if (prishaLoginPassword === correctPass) {
                   setActiveShopMode('professional');
+                  setCart([]);
+                  setPosBillItems([]);
+                  setSelectedCategory('all');
+                  setSearchQuery('');
                   if (activeTab === 'portal') {
                     setActiveTab('customer');
                   }
                   setShowPrishaLoginModal(false);
                   setPrishaLoginPassword('');
                   setPrishaLoginError('');
-                  showToast('🏢 પ્રિષા પ્રોફેશનલ શોપ (અલગ કોપી) સફળતાપૂર્વક ખુલી ગઈ!');
+                  showToast('🏢 પ્રિષા પ્રોફેશનલ શોપ (સંપૂર્ણ અલગ ખાતું) ખુલી ગઈ!');
                 } else {
                   setPrishaLoginError('❌ ખોટો પાસવર્ડ! કૃપા કરીને સાચો પાસવર્ડ દાખલ કરો.');
                 }
@@ -3926,6 +3990,10 @@ export default function App() {
                     type="button"
                     onClick={() => {
                       setActiveShopMode('general');
+                      setCart([]);
+                      setPosBillItems([]);
+                      setSelectedCategory('all');
+                      setSearchQuery('');
                       showToast('🚪 પ્રિષા પ્રોફેશનલ શોપમાંથી બહાર આવ્યા (જનરલ મોડ સક્રિય)');
                     }}
                     className="bg-red-700 hover:bg-red-800 text-white px-3.5 py-2 rounded-xl text-xs font-black shadow-md flex items-center gap-1.5 cursor-pointer border border-red-400 animate-pulse"
@@ -4134,7 +4202,21 @@ export default function App() {
                 title="ડિલીટ કરેલી આઇટમ્સ અને બિલ ટ્રેશ બિન"
               >
                 <Trash2 className="w-3.5 h-3.5 text-rose-600 shrink-0" />
-                <span>🗑️ ટ્રેશ બિન ({trashList.length})</span>
+                <span>🗑️ ટ્રેશ બિન ({currentTrashList.length})</span>
+              </button>
+
+              {/* 10B. 📑 વેચાણ & બજાર રિપોર્ટ (Monthly/Yearly Sales + Product Reorder + Bazaar Print Sheet) */}
+              <button
+                type="button"
+                onClick={() => {
+                  setBusinessReportsInitialTab('sales');
+                  setShowBusinessReportsModal(true);
+                }}
+                className="bg-indigo-700 hover:bg-indigo-800 text-white px-3 py-1.5 rounded-xl text-xs font-black flex items-center gap-1.5 shadow-2xs cursor-pointer transition-all active:scale-95 border border-indigo-400"
+                title="માસિક/વાર્ષિક ગ્રાહક વેચાણ હિસાબ, વસ્તુવાર વેચાણ અને બજાર પ્રિન્ટ શીટ"
+              >
+                <FileText className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                <span>📑 વેચાણ & બજાર રિપોર્ટ</span>
               </button>
 
               {/* 11. 📊 Excel રિપોર્ટ */}
@@ -6325,7 +6407,7 @@ export default function App() {
         <TrashModal
           isOpen={showTrashModal}
           onClose={() => setShowTrashModal(false)}
-          trashList={trashList}
+          trashList={currentTrashList}
           onRestore={handleRestoreTrashRecord}
           onPermanentDelete={handlePermanentDeleteTrash}
           onEmptyTrash={handleEmptyAllTrash}
@@ -6701,8 +6783,9 @@ export default function App() {
           }}
           onDeleteBankEntry={(id) => {
             const entry = currentBankEntries.find(e => e.id === id);
+            saveDeletedIds(currentBankEntriesLocalKey, id);
             if (entry) {
-              setTrashList(prev => [{
+              getActiveTrashSetter()(prev => [{
                 id: 'trash-bank-' + Date.now(),
                 type: 'bank_entry',
                 title: 'બેંક એન્ટ્રી: ' + entry.particulars + ' (₹' + entry.amount + ')',
@@ -6729,7 +6812,7 @@ export default function App() {
           onClose={() => setShowPrintJobsModal(false)}
           printJobs={currentPrintJobs}
           storeSettings={storeSettings}
-          cloudFiles={cloudPrintFiles.filter(cf => !isPurgedOrDeletedCloudFile(cf))}
+          cloudFiles={activeShopMode === 'professional' ? [] : cloudPrintFiles.filter(cf => !isPurgedOrDeletedCloudFile(cf))}
           onClearAllCloudFiles={() => {
             setCloudPrintFiles([]);
             getActivePrintJobsSetter()([]);
@@ -6796,8 +6879,9 @@ export default function App() {
           onOpenTrash={() => setShowTrashModal(true)}
           onDeleteRojmelEntry={(id) => {
             const entry = currentRojmel.find(e => e.id === id);
+            saveDeletedIds(currentRojmelLocalKey, id);
             if (entry) {
-              setTrashList(prev => [{
+              getActiveTrashSetter()(prev => [{
                 id: 'trash-rojmel-' + Date.now(),
                 type: 'rojmel',
                 title: 'રોજમેળ: ' + entry.category + ' (₹' + entry.amount + ')',
@@ -6854,8 +6938,12 @@ export default function App() {
           onDeleteKhataAccount={(id) => {
             const acc = currentKhataAccounts.find(a => a.id === id);
             const txs = currentKhataTransactions.filter(t => t.accountId === id);
+            saveDeletedIds(currentKhataAccountsLocalKey, id);
+            if (txs.length > 0) {
+              saveDeletedIds(currentKhataTxLocalKey, new Set(txs.map(t => t.id)));
+            }
             if (acc) {
-              setTrashList(prev => [{
+              getActiveTrashSetter()(prev => [{
                 id: `trash-khata-acc-${Date.now()}`,
                 type: 'khata_account',
                 title: `ખાતું: ${acc.name} (${acc.type === 'customer' ? 'ગ્રાહક' : 'વેપારી'})`,
@@ -6871,8 +6959,9 @@ export default function App() {
           onDeleteKhataTransaction={(id, accountId) => {
             const tx = currentKhataTransactions.find(t => t.id === id);
             if (!tx) return;
-            
-            setTrashList(prev => [{
+            saveDeletedIds(currentKhataTxLocalKey, id);
+
+            getActiveTrashSetter()(prev => [{
               id: `trash-khata-tx-${Date.now()}`,
               type: 'khata_transaction',
               title: `વ્યવહાર: ${tx.accountName} (₹${tx.amount})`,
@@ -6970,8 +7059,9 @@ export default function App() {
           }}
           onDeleteShopBill={(id) => {
             const bill = currentShopBills.find(b => b.id === id);
+            saveDeletedIds(currentShopBillsLocalKey, id);
             if (bill) {
-              setTrashList(prev => [{
+              getActiveTrashSetter()(prev => [{
                 id: 'trash-shop-bill-' + Date.now(),
                 type: 'expense', // Using expense type for trash display
                 title: 'દુકાન બિલ: ' + bill.title,
@@ -7394,6 +7484,21 @@ export default function App() {
         storeSettings={storeSettings}
         isAdminUnlocked={isAdminUnlocked}
       />
+
+      {/* SALES, PRODUCT REORDER & BAZAAR MARKET PRINT SHEET MODAL */}
+      {isAdminUnlocked && showBusinessReportsModal && (
+        <BusinessReportsModal
+          isOpen={showBusinessReportsModal}
+          onClose={() => setShowBusinessReportsModal(false)}
+          orders={currentOrders}
+          products={currentPosItems}
+          storeSettings={storeSettings}
+          storeLabel={currentStoreLabel}
+          storeFileSlug={storeFileSlug}
+          showToast={showToast}
+          initialTab={businessReportsInitialTab}
+        />
+      )}
     </div>
   );
 }

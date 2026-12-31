@@ -272,6 +272,16 @@ export function saveDeletedIds(localKey: string, input: Set<string> | string): v
   } catch (e) {}
 }
 
+export function removeDeletedId(localKey: string, id: string): void {
+  if (!id) return;
+  try {
+    const existing = getDeletedIds(localKey);
+    if (existing.delete(id)) {
+      localStorage.setItem(localKey + '_deleted_ids', JSON.stringify(Array.from(existing)));
+    }
+  } catch (e) {}
+}
+
 const pendingWrites: Record<string, { data: any; deletedIds?: string[] }> = {};
 const writeDebounceTimers: Record<string, any> = {};
 const lastWrittenPayloads: Record<string, string> = {};
@@ -725,7 +735,7 @@ export function useFirebaseSync<T>(docName: string, localKey: string, initialDat
             return merged as unknown as T;
           }
 
-          // 3. OTHER COLLECTIONS: General safe merge
+          // 3. OTHER COLLECTIONS: General safe merge (respects deletedIds strictly!)
           const localMap = new Map();
           cleanedPrev.forEach((item: any) => {
             if (item && item.id) localMap.set(item.id, item);
@@ -745,8 +755,12 @@ export function useFirebaseSync<T>(docName: string, localKey: string, initialDat
             ...localUnsynced
           ];
 
-          if (cleanedPrev.length > merged.length) {
-            return cleanedPrev;
+          const itemSig = (arr: any[]) =>
+            arr
+              .map(x => `${x?.id || ''}:${x?.updatedAt || x?.createdAt || 0}:${x?.amount ?? ''}:${x?.balance ?? ''}:${x?.totalAmount ?? ''}`)
+              .join('|');
+          if (itemSig(merged) === itemSig(cleanedPrev) && merged.length === prevData.length) {
+            return prevData;
           }
 
           safeLocalStorageSet(localKey, merged);

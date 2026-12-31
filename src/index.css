@@ -56,49 +56,53 @@
   #root > div > header,
   #root > div > main,
   #root > div > footer,
-  #root > div > *:not(.invoice-modal-overlay) {
+  #root > div > *:not(.invoice-modal-overlay):not(.report-print-overlay) {
     display: none !important;
   }
 
   /* 2. Perfectly centered container for A4 dimensions */
-  .invoice-modal-overlay {
+  .invoice-modal-overlay,
+  .report-print-overlay {
     position: static !important;
     inset: auto !important;
     width: 100% !important;
     max-width: 100% !important;
     height: auto !important;
+    max-height: none !important;
     background: transparent !important;
     padding: 0 !important;
     margin: 0 auto !important;
     overflow: visible !important;
-    display: flex !important;
-    justify-content: center !important;
-    align-items: flex-start !important;
+    display: block !important;
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
     z-index: auto !important;
   }
 
-  .invoice-modal-card {
+  .invoice-modal-card,
+  .report-print-card {
     position: static !important;
     width: 100% !important;
-    max-width: 194mm !important;
+    max-width: 196mm !important;
+    max-height: none !important;
     margin: 0 auto !important;
     padding: 0 !important;
     border: none !important;
     box-shadow: none !important;
     border-radius: 0 !important;
     background: #ffffff !important;
+    overflow: visible !important;
     display: block !important;
   }
 
-  /* 3. Targeted invoice container - Perfectly centered, automatic page breaks */
-  #printable-bill-area {
+  /* 3. Targeted printable containers - Perfectly centered, automatic page breaks */
+  #printable-bill-area,
+  #printable-report-area {
     display: block !important;
     visibility: visible !important;
     position: static !important;
     width: 100% !important;
-    max-width: 194mm !important;
+    max-width: 196mm !important;
     margin: 0 auto !important;
     padding: 0 !important;
     border: none !important;
@@ -108,29 +112,34 @@
     overflow: visible !important;
   }
 
-  #printable-bill-area * {
+  #printable-bill-area *,
+  #printable-report-area * {
     visibility: visible !important;
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }
 
-  #printable-bill-area table {
+  #printable-bill-area table,
+  #printable-report-area table {
     width: 100% !important;
     border-collapse: collapse !important;
     page-break-inside: auto !important;
     break-inside: auto !important;
   }
 
-  #printable-bill-area thead {
+  #printable-bill-area thead,
+  #printable-report-area thead {
     display: table-header-group !important;
   }
 
-  #printable-bill-area tfoot {
+  #printable-bill-area tfoot,
+  #printable-report-area tfoot {
     display: table-footer-group !important;
   }
 
   /* Handle page breaks gracefully without splitting rows or cutting off items */
   #printable-bill-area tr,
+  #printable-report-area tr,
   #printable-bill-area .bill-wrapper,
   #printable-bill-area .store-header-grid,
   #printable-bill-area .meta-table,
