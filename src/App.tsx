@@ -90,6 +90,7 @@ import { BannerSlider } from './components/BannerSlider';
 import { StoryWidget } from './components/StoryWidget';
 import { ProductDetailModal } from './components/ProductDetailModal';
 import { StockPopupModal } from './components/StockPopupModal';
+import { PosProductPickerModal } from './components/PosProductPickerModal';
 import { BusinessReportsModal, ReportTab } from './components/BusinessReportsModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -947,6 +948,7 @@ export default function App() {
   const [posSelectedProdId, setPosSelectedProdId] = useState<string>('');
   const [posSelectedQty, setPosSelectedQty] = useState<number>(1);
   const [showCustomPosInput, setShowCustomPosInput] = useState<boolean>(false);
+  const [showPosPickerModal, setShowPosPickerModal] = useState<boolean>(false);
   const [customPosName, setCustomPosName] = useState<string>('');
   const [customPosPrice, setCustomPosPrice] = useState<string>('50');
   const [customPosQty, setCustomPosQty] = useState<string>('1');
@@ -1129,6 +1131,9 @@ export default function App() {
           searchEl.focus();
           showToast('⚡ F2: કાઉન્ટર આઇટમ સિલેક્ટ ફોકસ');
         }
+      } else if (e.key === 'F3') {
+        e.preventDefault();
+        setShowPosPickerModal(prev => !prev);
       } else if (e.key === 'F4') {
         e.preventDefault();
         setShowCustomPosInput(prev => !prev);
@@ -1137,7 +1142,8 @@ export default function App() {
         e.preventDefault();
         setShowDailyCashClosingModal(true);
       } else if (e.key === 'Escape') {
-        if (showDailyCashClosingModal) setShowDailyCashClosingModal(false);
+        if (showPosPickerModal) setShowPosPickerModal(false);
+        else if (showDailyCashClosingModal) setShowDailyCashClosingModal(false);
         else if (showCaAuditModal) setShowCaAuditModal(false);
         else if (showRojmelModal) setShowRojmelModal(false);
         else if (showOnlineOrdersModal) setShowOnlineOrdersModal(false);
@@ -1151,7 +1157,7 @@ export default function App() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [showDailyCashClosingModal, showCaAuditModal, showRojmelModal, showOnlineOrdersModal, showPrintJobsModal, showBankCurrentAccountModal, showShopRentModal, activeInvoiceOrder, isCartDrawerOpen]);
+  }, [showPosPickerModal, showDailyCashClosingModal, showCaAuditModal, showRojmelModal, showOnlineOrdersModal, showPrintJobsModal, showBankCurrentAccountModal, showShopRentModal, activeInvoiceOrder, isCartDrawerOpen]);
 
   // Convert File to Base64
   const fileToBase64 = (file: File): Promise<string> => {
@@ -2725,6 +2731,82 @@ export default function App() {
 
     setPosSelectedQty(1);
     showToast(`➕ "${prod.nameGu}" (${qty} ${prod.unit}) બિલમાં ઉમેરાઈ!`);
+  };
+
+  const handlePosAddProductDirect = (prod: ProductItem, qty = 1) => {
+    const safeQty = Math.max(1, qty);
+    setPosBillItems(prev => {
+      const existing = prev.find(item => item.product?.id === prod.id);
+      if (existing) {
+        return prev.map(item =>
+          item.product?.id === prod.id ? { ...item, qty: item.qty + safeQty } : item
+        );
+      }
+      return [
+        ...prev,
+        {
+          id: `pos-${Date.now()}-${Math.random()}`,
+          product: prod,
+          name: prod.nameGu,
+          qty: safeQty,
+          price: prod.price,
+          unit: prod.unit
+        }
+      ];
+    });
+    showToast(`➕ "${prod.nameGu}" (+${safeQty} ${prod.unit}) બિલમાં ઉમેરાઈ!`);
+  };
+
+  const handlePosSetProductQty = (prod: ProductItem, nextQty: number) => {
+    if (nextQty <= 0) {
+      setPosBillItems(prev => prev.filter(item => item.product?.id !== prod.id));
+      return;
+    }
+    setPosBillItems(prev => {
+      const existing = prev.find(item => item.product?.id === prod.id);
+      if (existing) {
+        return prev.map(item =>
+          item.product?.id === prod.id ? { ...item, qty: nextQty } : item
+        );
+      }
+      return [
+        ...prev,
+        {
+          id: `pos-${Date.now()}-${Math.random()}`,
+          product: prod,
+          name: prod.nameGu,
+          qty: nextQty,
+          price: prod.price,
+          unit: prod.unit
+        }
+      ];
+    });
+  };
+
+  const handlePosRemoveProductById = (productId: string) => {
+    setPosBillItems(prev => prev.filter(item => item.product?.id !== productId));
+    showToast('🗑️ આઇટમ બિલમાંથી કાઢી નાખી.');
+  };
+
+  const handlePosSetItemQtyDirect = (index: number, nextQty: number) => {
+    const safeQty = Math.max(1, Math.floor(nextQty) || 1);
+    setPosBillItems(prev =>
+      prev.map((item, idx) => (idx === index ? { ...item, qty: safeQty } : item))
+    );
+  };
+
+  const handlePosAddCustomItemDirect = (name: string, price: number, qty: number, unit: string) => {
+    setPosBillItems(prev => [
+      ...prev,
+      {
+        id: `pos-custom-${Date.now()}-${Math.random()}`,
+        name: name.trim(),
+        qty: Math.max(1, qty || 1),
+        price: Math.max(0, price || 0),
+        unit: (unit || 'નંગ').trim()
+      }
+    ]);
+    showToast(`➕ "${name.trim()}" બિલમાં ઉમેરાઈ!`);
   };
 
   const handlePosAddCustomItem = (e: React.FormEvent) => {
@@ -4726,7 +4808,22 @@ export default function App() {
 
               {/* 1. Add Item into Bill Section */}
               <div className="bg-orange-50/70 p-2.5 rounded-xl border border-orange-200 space-y-2">
-                <div className="flex items-center justify-between">
+                {/* Big Visual Customer-View-Style Menu Picker Button */}
+                <button
+                  type="button"
+                  onClick={() => setShowPosPickerModal(true)}
+                  className="w-full bg-gradient-to-r from-[#0B1E48] to-blue-900 hover:from-blue-950 hover:to-blue-800 text-white font-black py-2.5 px-3 rounded-xl text-xs shadow-sm flex items-center justify-between gap-2 cursor-pointer transition-all border border-blue-800"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <ShoppingBag className="w-4 h-4 text-orange-400 shrink-0" />
+                    <span>ગ્રાહક વ્યુ જેવું મેન્યુ ખોલો (વસ્તુ પસંદ કરો)</span>
+                  </span>
+                  <span className="bg-orange-500 text-black text-[9.5px] px-1.5 py-0.5 rounded font-mono font-black shrink-0">
+                    [F3]
+                  </span>
+                </button>
+
+                <div className="flex items-center justify-between pt-0.5">
                   <span className="text-xs font-black text-neutral-900 flex items-center gap-1">
                     <span>➕ બિલમાં વસ્તુ ઉમેરો</span>
                     <span className="bg-orange-200 text-orange-950 text-[9.5px] px-1 rounded font-mono font-black" title="શોર્ટકટ F2">[F2]</span>
@@ -4734,7 +4831,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setShowCustomPosInput(!showCustomPosInput)}
-                    className="text-[11px] font-black text-blue-700 hover:underline flex items-center gap-1"
+                    className="text-[11px] font-black text-blue-700 hover:underline flex items-center gap-1 cursor-pointer"
                   >
                     <span>{showCustomPosInput ? 'લિસ્ટેડ આઇટમ' : '+ કસ્ટમ આઇટમ'}</span>
                     <span className="bg-blue-100 text-blue-900 text-[9px] px-1 rounded font-mono font-bold">[F4]</span>
@@ -4763,7 +4860,7 @@ export default function App() {
                                   }
                                   return [...prev, { id: found.id, product: found, name: found.nameGu, qty: 1, price: found.price, unit: found.unit }];
                                 });
-                                showToast(`✅ બારકોડથી ઉમેરાયું: ${found.nameGu} (₹{found.price})`);
+                                showToast(`✅ બારકોડથી ઉમેરાયું: ${found.nameGu} (₹${found.price})`);
                                 (e.target as HTMLInputElement).value = '';
                               } else {
                                 showToast(`❌ બારકોડ કે આઇટમ '${code}' મળી નથી!`);
@@ -4916,9 +5013,14 @@ export default function App() {
                           >
                             -
                           </button>
-                          <span className="text-[11px] font-black px-1 text-neutral-800">
-                            {item.qty}
-                          </span>
+                          <input
+                            type="number"
+                            min="1"
+                            value={item.qty}
+                            onChange={e => handlePosSetItemQtyDirect(idx, parseInt(e.target.value, 10))}
+                            title="જથ્થો સીધો ટાઈપ કરો (દા.ત. 50)"
+                            className="w-10 text-[11px] font-black text-center text-neutral-900 bg-neutral-50 border border-neutral-200 rounded outline-none focus:border-orange-500"
+                          />
                           <button
                             type="button"
                             onClick={() => handlePosUpdateItemQty(idx, 1)}
@@ -7908,6 +8010,20 @@ export default function App() {
           initialTab={businessReportsInitialTab}
         />
       )}
+      {/* CUSTOMER-VIEW-STYLE POS PRODUCT PICKER POPUP */}
+      <PosProductPickerModal
+        isOpen={showPosPickerModal}
+        onClose={() => setShowPosPickerModal(false)}
+        products={currentPosItems}
+        billItems={posBillItems}
+        onAddProduct={handlePosAddProductDirect}
+        onSetProductQty={handlePosSetProductQty}
+        onRemoveProduct={handlePosRemoveProductById}
+        onAddCustomItem={handlePosAddCustomItemDirect}
+        onClearBill={handlePosClearBill}
+        showToast={showToast}
+        storeLabel={currentStoreLabel}
+      />
     </div>
   );
 }
