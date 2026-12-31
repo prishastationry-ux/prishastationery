@@ -90,7 +90,11 @@ export default defineConfig(() => {
       },
     },
     build: {
-      chunkSizeWarningLimit: 2500,
+      target: 'es2020',
+      minify: 'esbuild' as const,
+      sourcemap: false,
+      reportCompressedSize: false,
+      chunkSizeWarningLimit: 3000,
       rollupOptions: {
         output: {
           manualChunks: {
@@ -98,6 +102,7 @@ export default defineConfig(() => {
             'vendor-firebase': ['firebase/app', 'firebase/auth', 'firebase/firestore'],
             'vendor-excel': ['xlsx'],
             'vendor-pdf': ['jspdf', 'html2canvas'],
+            'vendor-utils': ['motion', 'qrcode'],
           },
         },
       },
