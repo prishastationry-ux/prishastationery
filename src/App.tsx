@@ -326,7 +326,11 @@ export default function App() {
   // Business Reports & Bazaar Market Print Sheet Modal State
   const [showBusinessReportsModal, setShowBusinessReportsModal] = useState<boolean>(false);
   const [businessReportsInitialTab, setBusinessReportsInitialTab] = useState<ReportTab>('sales');
-  const [selectedStatsYear, setSelectedStatsYear] = useState<number | 'all'>(new Date().getFullYear());
+  const [selectedStatsYear, setSelectedStatsYear] = useState<string>(() => {
+    const d = new Date();
+    const fyStart = d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1;
+    return `fy:${fyStart}`;
+  });
 
   // Bill Settings & Customization Modal State
   const [showBillSettingsModal, setShowBillSettingsModal] = useState<boolean>(false);
@@ -734,9 +738,12 @@ export default function App() {
     });
   };
 
-  // Auto ERP Real-time Calculations (100% NaN-proof, with per-year sales & actual sold profit)
+  // Auto ERP Real-time Calculations (100% NaN-proof, supports Indian Financial Year April–March & Calendar Year)
   const now = new Date();
   const currentYearNum = now.getFullYear();
+  const getFYStartYear = (d: Date) => (d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1);
+  const formatFYLabel = (fyStart: number) => `FY ${fyStart}-${String(fyStart + 1).slice(-2)}`;
+  const currentFYStart = getFYStartYear(now);
   const getStartOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   const getStartOfWeek = (d: Date) => { const x = new Date(d); x.setDate(x.getDate() - x.getDay()); return getStartOfDay(x); };
   const getStartOfMonth = (d: Date) => new Date(d.getFullYear(), d.getMonth(), 1).getTime();
@@ -781,7 +788,8 @@ export default function App() {
   let calcMonthProfit = 0;
   let calcYearProfit = 0;
   let calcSelectedYearBills = 0;
-  const availableYearsSet = new Set<number>([currentYearNum]);
+  const availableCalYearsSet = new Set<number>([currentYearNum]);
+  const availableFYStartsSet = new Set<number>([currentFYStart]);
 
   const startOfDayTs = getStartOfDay(now);
   const startOfWeekTs = getStartOfWeek(now);
@@ -816,11 +824,19 @@ export default function App() {
     }
     if (!time || isNaN(time)) return;
 
-    const orderYear = new Date(time).getFullYear();
-    availableYearsSet.add(orderYear);
+    const orderDateObj = new Date(time);
+    const orderYear = orderDateObj.getFullYear();
+    const orderFYStart = getFYStartYear(orderDateObj);
+    availableCalYearsSet.add(orderYear);
+    availableFYStartsSet.add(orderFYStart);
 
     const orderTotal = Number(o.total || 0);
     const orderProfit = getOrderProfit(o);
+
+    const matchesSelectedPeriod =
+      selectedStatsYear === 'all' ||
+      (selectedStatsYear.startsWith('fy:') && orderFYStart === Number(selectedStatsYear.slice(3))) ||
+      (selectedStatsYear.startsWith('cal:') && orderYear === Number(selectedStatsYear.slice(4)));
 
     if (!isNaN(orderTotal) && orderTotal > 0) {
       if (time >= startOfDayTs) {
@@ -835,7 +851,7 @@ export default function App() {
         calcMonthSales += orderTotal;
         calcMonthProfit += orderProfit;
       }
-      if (selectedStatsYear === 'all' || orderYear === selectedStatsYear) {
+      if (matchesSelectedPeriod) {
         calcYearSales += orderTotal;
         calcYearProfit += orderProfit;
         calcSelectedYearBills += 1;
@@ -843,7 +859,8 @@ export default function App() {
     }
   });
 
-  const availableStatsYears = Array.from(availableYearsSet).sort((a, b) => b - a);
+  const availableStatsCalYears = Array.from(availableCalYearsSet).sort((a, b) => b - a);
+  const availableStatsFYStarts = Array.from(availableFYStartsSet).sort((a, b) => b - a);
 
   // Purchase/Cost Stock Value (ખરીદ મૂલ્ય) & Selling Stock Value (વેચાણ મૂલ્ય / MRP)
   const calcCostStockValue = (currentPosItems || []).reduce((acc, item) => {
@@ -869,12 +886,23 @@ export default function App() {
   const displayTodaySales = (isNaN(calcTodaySales) ? 0 : calcTodaySales) + (Number(currentStats?.correctionDaily) || 0);
   const displayWeekSales = (isNaN(calcWeekSales) ? 0 : calcWeekSales) + (Number(currentStats?.correctionWeekly) || 0);
   const displayMonthSales = (isNaN(calcMonthSales) ? 0 : calcMonthSales) + (Number(currentStats?.correctionMonthly) || 0);
-  const applyYearCorrection = selectedStatsYear === currentYearNum ? (Number(currentStats?.correctionYearly) || 0) : 0;
+  const isViewingCurrentYearPeriod =
+    selectedStatsYear === `fy:${currentFYStart}` || selectedStatsYear === `cal:${currentYearNum}`;
+  const applyYearCorrection = isViewingCurrentYearPeriod ? (Number(currentStats?.correctionYearly) || 0) : 0;
   const displayYearSales = (isNaN(calcYearSales) ? 0 : calcYearSales) + applyYearCorrection;
   const displayCostStockValue = (isNaN(calcCostStockValue) ? 0 : calcCostStockValue) + (Number(currentStats?.correctionStockVal) || 0);
   const displaySellingStockValue = isNaN(calcSellingStockValue) ? 0 : calcSellingStockValue;
   const stockPotentialProfit = Math.max(0, displaySellingStockValue - displayCostStockValue);
-  const selectedYearLabel = selectedStatsYear === 'all' ? 'બધા વર્ષ' : String(selectedStatsYear);
+  const selectedYearLabel = selectedStatsYear === 'all'
+    ? 'બધા વર્ષ'
+    : selectedStatsYear.startsWith('fy:')
+      ? formatFYLabel(Number(selectedStatsYear.slice(3)))
+      : `વર્ષ ${selectedStatsYear.slice(4)}`;
+  const selectedYearRangeText = selectedStatsYear === 'all'
+    ? 'બધા બિલનો કુલ હિસાબ'
+    : selectedStatsYear.startsWith('fy:')
+      ? `1 એપ્રિલ ${selectedStatsYear.slice(3)} – 31 માર્ચ ${Number(selectedStatsYear.slice(3)) + 1}`
+      : `1 જાન્યુ. ${selectedStatsYear.slice(4)} – 31 ડિસે. ${selectedStatsYear.slice(4)}`;
 
 
   // Customer Shopping Cart & UI State
@@ -4625,26 +4653,32 @@ export default function App() {
                         ઓટો અપડેટ
                       </span>
                       <select
-                        value={selectedStatsYear === 'all' ? 'all' : String(selectedStatsYear)}
-                        onChange={(e) => {
-                          const v = e.target.value;
-                          setSelectedStatsYear(v === 'all' ? 'all' : Number(v));
-                        }}
+                        value={selectedStatsYear}
+                        onChange={(e) => setSelectedStatsYear(e.target.value)}
                         className="bg-white/15 hover:bg-white/25 text-amber-300 border border-white/30 rounded-lg px-2 py-0.5 text-[11px] font-black outline-none cursor-pointer"
-                        title="કયા વર્ષનું વેચાણ અને નફો જોવો છે તે પસંદ કરો"
+                        title="નાણાકીય વર્ષ (એપ્રિલ–માર્ચ) અથવા કેલેન્ડર વર્ષ પસંદ કરો"
                       >
-                        {availableStatsYears.map(yr => (
-                          <option key={yr} value={String(yr)} className="text-black bg-white">
-                            📅 વર્ષ {yr}
-                          </option>
-                        ))}
+                        <optgroup label="નાણાકીય વર્ષ (એપ્રિલ – માર્ચ)" className="text-black bg-white">
+                          {availableStatsFYStarts.map(fyStart => (
+                            <option key={`fy:${fyStart}`} value={`fy:${fyStart}`} className="text-black bg-white">
+                              📅 {formatFYLabel(fyStart)} (એપ્રિલ–માર્ચ)
+                            </option>
+                          ))}
+                        </optgroup>
+                        <optgroup label="કેલેન્ડર વર્ષ (જાન્યુ. – ડિસે.)" className="text-black bg-white">
+                          {availableStatsCalYears.map(yr => (
+                            <option key={`cal:${yr}`} value={`cal:${yr}`} className="text-black bg-white">
+                              📆 વર્ષ {yr} (જાન્યુ.–ડિસે.)
+                            </option>
+                          ))}
+                        </optgroup>
                         <option value="all" className="text-black bg-white">
-                          📅 બધા વર્ષ
+                          🗂️ બધા વર્ષ (All Time)
                         </option>
                       </select>
                     </h3>
                     <p className="text-[11px] text-blue-200 font-bold">
-                      ખરીદ ભાવ, વેચાણ ભાવ (MRP), હાજર સ્ટોક નંગ અને વેચાણનો અસલી નફો ({selectedYearLabel})
+                      {selectedYearLabel} ({selectedYearRangeText}) • ખરીદ ભાવ, વેચાણ ભાવ (MRP) અને અસલી નફો
                     </p>
                   </div>
                 </div>
@@ -4721,13 +4755,14 @@ export default function App() {
 
             <div
               onClick={() => {
-                if (selectedStatsYear !== currentYearNum) return;
-                const val = prompt('આખા વર્ષનું વેચાણ (Yearly) કરેક્શન/સુધારો (+/-):', (currentStats?.correctionYearly || 0).toString());
+                if (!isViewingCurrentYearPeriod) return;
+                const val = prompt(`${selectedYearLabel} વેચાણ કરેક્શન/સુધારો (+/-):`, (currentStats?.correctionYearly || 0).toString());
                 if (val !== null) getActiveStatsSetter()(s => ({ ...s, correctionYearly: Number(val) || 0 }));
               }}
               className="bg-white p-3.5 rounded-xl border border-neutral-300 shadow-sm cursor-pointer hover:border-purple-500 transition-colors"
+              title={selectedYearRangeText}
             >
-              <p className="text-[11px] font-bold text-neutral-500 uppercase">🏆 વર્ષ ({selectedYearLabel})</p>
+              <p className="text-[11px] font-bold text-neutral-500 uppercase truncate">🏆 {selectedYearLabel}</p>
               <h3 className="text-xl font-black text-purple-700 truncate">₹{(displayYearSales || 0).toFixed(0)}</h3>
               <p className="text-[10px] font-bold text-purple-700 mt-0.5 truncate">
                 નફો: ₹{calcYearProfit.toFixed(0)} • {calcSelectedYearBills} બિલ
@@ -4788,18 +4823,27 @@ export default function App() {
             
             {/* POS COUNTER BILLING BOX (WITH DIRECT IN-BILL ITEM SELECTION & LIST) */}
             <div className="bg-white p-4 rounded-2xl border border-neutral-300 shadow-2xs space-y-3">
-              <div className="flex items-center justify-between border-b pb-2">
-                <div className="flex items-center gap-1.5">
-                  <Receipt className="w-4 h-4 text-orange-600" />
-                  <h3 className="text-sm font-black text-neutral-900">
+              <div className="flex items-center justify-between gap-2 border-b pb-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Receipt className="w-4 h-4 text-orange-600 shrink-0" />
+                  <h3 className="text-sm font-black text-neutral-900 truncate">
                     કાઉન્ટર બિલિંગ (POS)
                   </h3>
+                  <button
+                    type="button"
+                    onClick={() => setShowPosPickerModal(true)}
+                    className="bg-orange-500 hover:bg-orange-600 text-black text-[11px] font-black px-2.5 py-1 rounded-lg flex items-center gap-1 shadow-2xs cursor-pointer shrink-0"
+                    title="ગ્રાહક વ્યુ જેવું પોપઅપ ખોલો અને બધી વસ્તુઓનું એક સાથે બિલ બનાવો (F3)"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>View</span>
+                  </button>
                 </div>
                 {posBillItems.length > 0 && (
                   <button
                     type="button"
                     onClick={handlePosClearBill}
-                    className="text-[11px] font-bold text-red-600 hover:text-red-800"
+                    className="text-[11px] font-bold text-red-600 hover:text-red-800 shrink-0 cursor-pointer"
                   >
                     બિલ ખાલી કરો
                   </button>
@@ -4815,8 +4859,8 @@ export default function App() {
                   className="w-full bg-gradient-to-r from-[#0B1E48] to-blue-900 hover:from-blue-950 hover:to-blue-800 text-white font-black py-2.5 px-3 rounded-xl text-xs shadow-sm flex items-center justify-between gap-2 cursor-pointer transition-all border border-blue-800"
                 >
                   <span className="flex items-center gap-1.5">
-                    <ShoppingBag className="w-4 h-4 text-orange-400 shrink-0" />
-                    <span>ગ્રાહક વ્યુ જેવું મેન્યુ ખોલો (વસ્તુ પસંદ કરો)</span>
+                    <Eye className="w-4 h-4 text-orange-400 shrink-0" />
+                    <span>View — ગ્રાહક વ્યુ મેન્યુ (એક સાથે બિલ બનાવો)</span>
                   </span>
                   <span className="bg-orange-500 text-black text-[9.5px] px-1.5 py-0.5 rounded font-mono font-black shrink-0">
                     [F3]
@@ -8018,9 +8062,25 @@ export default function App() {
         billItems={posBillItems}
         onAddProduct={handlePosAddProductDirect}
         onSetProductQty={handlePosSetProductQty}
+        onUpdateItemPrice={handlePosUpdateItemPrice}
+        onSetItemQtyIndex={handlePosSetItemQtyDirect}
         onRemoveProduct={handlePosRemoveProductById}
+        onRemoveItemIndex={handlePosRemoveItem}
         onAddCustomItem={handlePosAddCustomItemDirect}
         onClearBill={handlePosClearBill}
+        customerName={posCustomerName}
+        setCustomerName={setPosCustomerName}
+        customerMobile={posCustomerMobile}
+        setCustomerMobile={setPosCustomerMobile}
+        paymentMode={posPaymentMode}
+        setPaymentMode={setPosPaymentMode}
+        discount={posDiscount}
+        setDiscount={setPosDiscount}
+        discountType={posDiscountType}
+        setDiscountType={setPosDiscountType}
+        discountNote={posDiscountNote}
+        setDiscountNote={setPosDiscountNote}
+        onGenerateBill={handleGeneratePOSBill}
         showToast={showToast}
         storeLabel={currentStoreLabel}
       />
