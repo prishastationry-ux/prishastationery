@@ -345,10 +345,28 @@ function stripLargeDataUrisForMainDoc(products: any[]): any[] {
 
 app.get('/api/products', async (req, res) => {
   const { db } = getCloudDb();
+  const diskProducts = readMasterProductsFromDisk() || [];
+  let cloudProducts: any[] = [];
 
-  // 1. Check if server disk has master products
-  const diskProducts = readMasterProductsFromDisk();
-  if (diskProducts && diskProducts.length > 0) {
+  if (db) {
+    try {
+      const snap = await getDoc(doc(db, 'store_data', 'products'));
+      if (snap.exists() && Array.isArray(snap.data()?.data)) {
+        cloudProducts = snap.data()!.data;
+      }
+    } catch (err: any) {
+      console.warn('Firestore products read notice:', err?.message || err);
+    }
+  }
+
+  // NEVER return a stale smaller disk snapshot when Firestore has more products!
+  if (cloudProducts.length > diskProducts.length) {
+    const { products: withImages } = await attachCloudShardedImages(db, cloudProducts);
+    writeMasterProductsToDisk(withImages);
+    return res.json({ success: true, count: withImages.length, products: withImages, source: 'firestore' });
+  }
+
+  if (diskProducts.length > 0) {
     const missingImgs = diskProducts.every((p: any) => !p?.imageUrl || p.imageUrl.length < 20);
     if (missingImgs && db) {
       const { products: withImages, hydrated } = await attachCloudShardedImages(db, diskProducts);
@@ -360,23 +378,7 @@ app.get('/api/products', async (req, res) => {
     return res.json({ success: true, count: diskProducts.length, products: diskProducts, source: 'server_disk' });
   }
 
-  // 2. Fallback to Firestore + sharded images
-  if (!db) {
-    return res.json({ success: true, count: 0, products: [], source: 'empty' });
-  }
-
-  try {
-    const snap = await getDoc(doc(db, 'store_data', 'products'));
-    let products = snap.exists() ? snap.data()?.data || [] : [];
-    if (products.length > 0) {
-      const { products: withImages } = await attachCloudShardedImages(db, products);
-      products = withImages;
-      writeMasterProductsToDisk(products);
-    }
-    res.json({ success: true, count: products.length, products, source: 'firestore' });
-  } catch (err: any) {
-    res.json({ success: true, count: 0, products: [], error: err.message, source: 'error_fallback' });
-  }
+  return res.json({ success: true, count: 0, products: [], source: 'empty' });
 });
 
 // Bulk update endpoint for saving all imported items directly to server disk
@@ -428,7 +430,7 @@ app.post('/api/products/bulk', (req, res) => {
       const { db } = getCloudDb();
       if (db) {
         const firestoreCleanProducts = stripLargeDataUrisForMainDoc(finalToDisk);
-        setDoc(doc(db, 'store_data', 'products'), { data: firestoreCleanProducts, updatedAt: Date.now() }).catch(() => {});
+        setDoc(doc(db, 'store_data', 'products'), { data: firestoreCleanProducts, updatedAt: Date.now() }, { merge: true }).catch(() => {});
       }
 
       return res.json({ success: true, count: finalToDisk.length, message: 'Products saved permanently to server disk' });
@@ -460,7 +462,7 @@ app.post('/api/products', async (req, res) => {
   const { db } = getCloudDb();
   if (db) {
     const leanProducts = stripLargeDataUrisForMainDoc(currentProducts);
-    setDoc(doc(db, 'store_data', 'products'), { data: leanProducts, updatedAt: Date.now() }).catch(() => {});
+    setDoc(doc(db, 'store_data', 'products'), { data: leanProducts, updatedAt: Date.now() }, { merge: true }).catch(() => {});
   }
 
   res.json({ success: true, product: newProduct, count: currentProducts.length });

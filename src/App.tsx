@@ -325,6 +325,7 @@ export default function App() {
   // Business Reports & Bazaar Market Print Sheet Modal State
   const [showBusinessReportsModal, setShowBusinessReportsModal] = useState<boolean>(false);
   const [businessReportsInitialTab, setBusinessReportsInitialTab] = useState<ReportTab>('sales');
+  const [selectedStatsYear, setSelectedStatsYear] = useState<number | 'all'>(new Date().getFullYear());
 
   // Bill Settings & Customization Modal State
   const [showBillSettingsModal, setShowBillSettingsModal] = useState<boolean>(false);
@@ -551,37 +552,19 @@ export default function App() {
       .then(result => {
         if (result?.success && Array.isArray(result.products) && result.products.length > 0) {
           const serverProds: ProductItem[] = result.products;
-          const serverIds = new Set(serverProds.map(s => s.id));
           const deletedIds = getDeletedIds('prisha_products_v4');
 
-          // Mark any INITIAL_PRODUCTS missing from server master catalog as deleted ONLY on the main General store
-          if (serverProds.length >= 10) {
-            const missingDefaults = INITIAL_PRODUCTS
-              .map(p => p.id)
-              .filter(id => !serverIds.has(id));
-            if (missingDefaults.length > 0) {
-              saveDeletedIds('prisha_products_v4', new Set(missingDefaults));
-              missingDefaults.forEach(id => deletedIds.add(id));
-            }
-          }
-
-          const mergeFromServer = (prev: ProductItem[]) => {
-            const cleanPrev = prev.filter(lp => {
-              if (!lp || !lp.id) return false;
-              if (deletedIds.has(lp.id)) return false;
-              if (!serverIds.has(lp.id) && INITIAL_IDS.has(lp.id) && serverProds.length >= 10) return false;
-              return true;
-            });
-            const { merged } = mergeProductsByTimestamp(cleanPrev, serverProds, deletedIds);
-            return merged as ProductItem[];
-          };
-
           setPosItems(prev => {
-            const finalCombined = mergeFromServer(prev);
-            safeLocalStorageSet('prisha_products_v4', finalCombined);
-            safeLocalStorageSet('prisha_products_v4_backup', finalCombined);
-            safeLocalStorageSet('prisha_products_v4_locked', finalCombined);
-            return finalCombined;
+            // NEVER shrink or delete items from a larger live catalog using server disk fallback!
+            if (Array.isArray(prev) && prev.length >= serverProds.length && serverProds.every(sp => prev.some(lp => lp.id === sp.id))) {
+              return prev;
+            }
+            const { merged, changed } = mergeProductsByTimestamp(prev, serverProds, deletedIds);
+            if (!changed) return prev;
+            safeLocalStorageSet('prisha_products_v4', merged);
+            safeLocalStorageSet('prisha_products_v4_backup', merged);
+            safeLocalStorageSet('prisha_products_v4_locked', merged);
+            return merged as ProductItem[];
           });
         }
       })
@@ -750,17 +733,57 @@ export default function App() {
     });
   };
 
-  // Auto ERP Real-time Calculations (100% NaN-proof)
+  // Auto ERP Real-time Calculations (100% NaN-proof, with per-year sales & actual sold profit)
   const now = new Date();
+  const currentYearNum = now.getFullYear();
   const getStartOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   const getStartOfWeek = (d: Date) => { const x = new Date(d); x.setDate(x.getDate() - x.getDay()); return getStartOfDay(x); };
   const getStartOfMonth = (d: Date) => new Date(d.getFullYear(), d.getMonth(), 1).getTime();
-  const getStartOfYear = (d: Date) => new Date(d.getFullYear(), 0, 1).getTime();
+
+  const productByIdMap = new Map<string, ProductItem>();
+  const productByNameMap = new Map<string, ProductItem>();
+  (currentPosItems || []).forEach(p => {
+    if (!p) return;
+    if (p.id) productByIdMap.set(p.id, p);
+    if (p.nameGu) productByNameMap.set(p.nameGu.trim().toLowerCase(), p);
+    if (p.nameEn) productByNameMap.set(p.nameEn.trim().toLowerCase(), p);
+  });
+
+  const getOrderProfit = (o: OrderRecord): number => {
+    if (typeof o.profit === 'number' && !isNaN(o.profit) && o.profit !== 0) {
+      return o.profit;
+    }
+    let itemsProfit = 0;
+    let matchedAnyCost = false;
+    (o.items || []).forEach(it => {
+      if (!it) return;
+      const qty = Number(it.qty) || 0;
+      const salePrice = Number(it.price) || 0;
+      const prod =
+        (it.productId ? productByIdMap.get(it.productId) : undefined) ||
+        (it.name ? productByNameMap.get(String(it.name).trim().toLowerCase()) : undefined);
+      if (prod && typeof prod.costPrice === 'number' && !isNaN(prod.costPrice) && prod.costPrice > 0) {
+        matchedAnyCost = true;
+        itemsProfit += (salePrice - prod.costPrice) * qty;
+      }
+    });
+    return matchedAnyCost ? itemsProfit : 0;
+  };
 
   let calcTodaySales = 0;
   let calcWeekSales = 0;
   let calcMonthSales = 0;
   let calcYearSales = 0;
+  let calcTodayProfit = 0;
+  let calcWeekProfit = 0;
+  let calcMonthProfit = 0;
+  let calcYearProfit = 0;
+  let calcSelectedYearBills = 0;
+  const availableYearsSet = new Set<number>([currentYearNum]);
+
+  const startOfDayTs = getStartOfDay(now);
+  const startOfWeekTs = getStartOfWeek(now);
+  const startOfMonthTs = getStartOfMonth(now);
 
   (currentOrders || []).forEach(o => {
     if (!o || o.orderStatus === 'cancelled') return;
@@ -791,14 +814,34 @@ export default function App() {
     }
     if (!time || isNaN(time)) return;
 
+    const orderYear = new Date(time).getFullYear();
+    availableYearsSet.add(orderYear);
+
     const orderTotal = Number(o.total || 0);
+    const orderProfit = getOrderProfit(o);
+
     if (!isNaN(orderTotal) && orderTotal > 0) {
-      if (time >= getStartOfDay(now)) calcTodaySales += orderTotal;
-      if (time >= getStartOfWeek(now)) calcWeekSales += orderTotal;
-      if (time >= getStartOfMonth(now)) calcMonthSales += orderTotal;
-      if (time >= getStartOfYear(now)) calcYearSales += orderTotal;
+      if (time >= startOfDayTs) {
+        calcTodaySales += orderTotal;
+        calcTodayProfit += orderProfit;
+      }
+      if (time >= startOfWeekTs) {
+        calcWeekSales += orderTotal;
+        calcWeekProfit += orderProfit;
+      }
+      if (time >= startOfMonthTs) {
+        calcMonthSales += orderTotal;
+        calcMonthProfit += orderProfit;
+      }
+      if (selectedStatsYear === 'all' || orderYear === selectedStatsYear) {
+        calcYearSales += orderTotal;
+        calcYearProfit += orderProfit;
+        calcSelectedYearBills += 1;
+      }
     }
   });
+
+  const availableStatsYears = Array.from(availableYearsSet).sort((a, b) => b - a);
 
   // Purchase/Cost Stock Value (ખરીદ મૂલ્ય) & Selling Stock Value (વેચાણ મૂલ્ય / MRP)
   const calcCostStockValue = (currentPosItems || []).reduce((acc, item) => {
@@ -824,9 +867,12 @@ export default function App() {
   const displayTodaySales = (isNaN(calcTodaySales) ? 0 : calcTodaySales) + (Number(currentStats?.correctionDaily) || 0);
   const displayWeekSales = (isNaN(calcWeekSales) ? 0 : calcWeekSales) + (Number(currentStats?.correctionWeekly) || 0);
   const displayMonthSales = (isNaN(calcMonthSales) ? 0 : calcMonthSales) + (Number(currentStats?.correctionMonthly) || 0);
-  const displayYearSales = (isNaN(calcYearSales) ? 0 : calcYearSales) + (Number(currentStats?.correctionYearly) || 0);
+  const applyYearCorrection = selectedStatsYear === currentYearNum ? (Number(currentStats?.correctionYearly) || 0) : 0;
+  const displayYearSales = (isNaN(calcYearSales) ? 0 : calcYearSales) + applyYearCorrection;
   const displayCostStockValue = (isNaN(calcCostStockValue) ? 0 : calcCostStockValue) + (Number(currentStats?.correctionStockVal) || 0);
   const displaySellingStockValue = isNaN(calcSellingStockValue) ? 0 : calcSellingStockValue;
+  const stockPotentialProfit = Math.max(0, displaySellingStockValue - displayCostStockValue);
+  const selectedYearLabel = selectedStatsYear === 'all' ? 'બધા વર્ષ' : String(selectedStatsYear);
 
 
   // Customer Shopping Cart & UI State
@@ -4452,14 +4498,32 @@ export default function App() {
                     <Package className="w-6 h-6" />
                   </div>
                   <div>
-                    <h3 className="text-sm sm:text-base font-black text-white flex items-center gap-2">
+                    <h3 className="text-sm sm:text-base font-black text-white flex items-center gap-2 flex-wrap">
                       <span>📊 દુકાન લાઈવ સ્ટોક & માલ વિગત</span>
                       <span className="bg-emerald-500 text-black text-[10px] font-black px-2 py-0.5 rounded-full">
                         ઓટો અપડેટ
                       </span>
+                      <select
+                        value={selectedStatsYear === 'all' ? 'all' : String(selectedStatsYear)}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          setSelectedStatsYear(v === 'all' ? 'all' : Number(v));
+                        }}
+                        className="bg-white/15 hover:bg-white/25 text-amber-300 border border-white/30 rounded-lg px-2 py-0.5 text-[11px] font-black outline-none cursor-pointer"
+                        title="કયા વર્ષનું વેચાણ અને નફો જોવો છે તે પસંદ કરો"
+                      >
+                        {availableStatsYears.map(yr => (
+                          <option key={yr} value={String(yr)} className="text-black bg-white">
+                            📅 વર્ષ {yr}
+                          </option>
+                        ))}
+                        <option value="all" className="text-black bg-white">
+                          📅 બધા વર્ષ
+                        </option>
+                      </select>
                     </h3>
                     <p className="text-[11px] text-blue-200 font-bold">
-                      ખરીદ ભાવ, વેચાણ ભાવ (MRP), હાજર સ્ટોક નંગ અને અંદાજિત નફો રિયલ-ટાઇમ
+                      ખરીદ ભાવ, વેચાણ ભાવ (MRP), હાજર સ્ટોક નંગ અને વેચાણનો અસલી નફો ({selectedYearLabel})
                     </p>
                   </div>
                 </div>
@@ -4490,17 +4554,20 @@ export default function App() {
             );
           })()}
 
-          {/* REAL-TIME ERP DASHBOARD (6 RESPONSIVE STAT CARDS) */}
+          {/* REAL-TIME ERP DASHBOARD (6 RESPONSIVE STAT CARDS + LIVE PROFIT SUBTITLES) */}
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
             <div
               onClick={() => {
                 const val = prompt('દૈનિક વેચાણ (Today) કરેક્શન/સુધારો (+/-):', (currentStats?.correctionDaily || 0).toString());
                 if (val !== null) getActiveStatsSetter()(s => ({ ...s, correctionDaily: Number(val) || 0 }));
               }}
-              className="bg-white p-4 rounded-xl border border-neutral-300 shadow-sm cursor-pointer hover:border-orange-500 transition-colors"
+              className="bg-white p-3.5 rounded-xl border border-neutral-300 shadow-sm cursor-pointer hover:border-orange-500 transition-colors"
             >
               <p className="text-[11px] font-bold text-neutral-500 uppercase">💰 આજનું વેચાણ</p>
               <h3 className="text-xl font-black text-orange-600 truncate">₹{(displayTodaySales || 0).toFixed(0)}</h3>
+              <p className="text-[10px] font-bold text-emerald-700 mt-0.5 truncate">
+                આજનો નફો: ₹{calcTodayProfit.toFixed(0)}
+              </p>
             </div>
 
             <div
@@ -4508,10 +4575,13 @@ export default function App() {
                 const val = prompt('અઠવાડિયાનું વેચાણ (Weekly) કરેક્શન/સુધારો (+/-):', (currentStats?.correctionWeekly || 0).toString());
                 if (val !== null) getActiveStatsSetter()(s => ({ ...s, correctionWeekly: Number(val) || 0 }));
               }}
-              className="bg-white p-4 rounded-xl border border-neutral-300 shadow-sm cursor-pointer hover:border-blue-500 transition-colors"
+              className="bg-white p-3.5 rounded-xl border border-neutral-300 shadow-sm cursor-pointer hover:border-blue-500 transition-colors"
             >
               <p className="text-[11px] font-bold text-neutral-500 uppercase">📅 આ અઠવાડિયું</p>
               <h3 className="text-xl font-black text-blue-700 truncate">₹{(displayWeekSales || 0).toFixed(0)}</h3>
+              <p className="text-[10px] font-bold text-emerald-700 mt-0.5 truncate">
+                અઠ. નફો: ₹{calcWeekProfit.toFixed(0)}
+              </p>
             </div>
 
             <div
@@ -4519,31 +4589,44 @@ export default function App() {
                 const val = prompt('મહિનાનું વેચાણ (Monthly) કરેક્શન/સુધારો (+/-):', (currentStats?.correctionMonthly || 0).toString());
                 if (val !== null) getActiveStatsSetter()(s => ({ ...s, correctionMonthly: Number(val) || 0 }));
               }}
-              className="bg-white p-4 rounded-xl border border-neutral-300 shadow-sm cursor-pointer hover:border-emerald-500 transition-colors"
+              className="bg-white p-3.5 rounded-xl border border-neutral-300 shadow-sm cursor-pointer hover:border-emerald-500 transition-colors"
             >
               <p className="text-[11px] font-bold text-neutral-500 uppercase">📈 આ મહિનો</p>
               <h3 className="text-xl font-black text-emerald-600 truncate">₹{(displayMonthSales || 0).toFixed(0)}</h3>
+              <p className="text-[10px] font-bold text-emerald-700 mt-0.5 truncate">
+                માસિક નફો: ₹{calcMonthProfit.toFixed(0)}
+              </p>
             </div>
 
             <div
               onClick={() => {
+                if (selectedStatsYear !== currentYearNum) return;
                 const val = prompt('આખા વર્ષનું વેચાણ (Yearly) કરેક્શન/સુધારો (+/-):', (currentStats?.correctionYearly || 0).toString());
                 if (val !== null) getActiveStatsSetter()(s => ({ ...s, correctionYearly: Number(val) || 0 }));
               }}
-              className="bg-white p-4 rounded-xl border border-neutral-300 shadow-sm cursor-pointer hover:border-purple-500 transition-colors"
+              className="bg-white p-3.5 rounded-xl border border-neutral-300 shadow-sm cursor-pointer hover:border-purple-500 transition-colors"
             >
-              <p className="text-[11px] font-bold text-neutral-500 uppercase">🏆 વર્ષ</p>
+              <p className="text-[11px] font-bold text-neutral-500 uppercase">🏆 વર્ષ ({selectedYearLabel})</p>
               <h3 className="text-xl font-black text-purple-700 truncate">₹{(displayYearSales || 0).toFixed(0)}</h3>
+              <p className="text-[10px] font-bold text-purple-700 mt-0.5 truncate">
+                નફો: ₹{calcYearProfit.toFixed(0)} • {calcSelectedYearBills} બિલ
+              </p>
             </div>
             
-            <div className="bg-white p-4 rounded-xl border border-neutral-300 shadow-sm">
-              <p className="text-[11px] font-bold text-neutral-500 uppercase">📦 કુલ સ્ટોક</p>
+            <div className="bg-white p-3.5 rounded-xl border border-neutral-300 shadow-sm">
+              <p className="text-[11px] font-bold text-neutral-500 uppercase">📦 હાજર સ્ટોક</p>
               <h3 className="text-xl font-black text-blue-900 truncate">{calcTotalStockUnits} નંગ</h3>
+              <p className="text-[10px] font-bold text-neutral-500 mt-0.5 truncate">
+                {currentPosItems.length} વસ્તુઓ (વેચાતા ઓછો થાય)
+              </p>
             </div>
             
-            <div className="bg-white p-4 rounded-xl border border-neutral-300 shadow-sm">
-              <p className="text-[11px] font-bold text-neutral-500 uppercase">📊 નફો</p>
-              <h3 className="text-xl font-black text-green-700 truncate">₹{(displaySellingStockValue - displayCostStockValue).toFixed(0)}</h3>
+            <div className="bg-emerald-50/60 p-3.5 rounded-xl border border-emerald-300 shadow-sm">
+              <p className="text-[11px] font-bold text-emerald-800 uppercase">📊 વેચાણ નફો ({selectedYearLabel})</p>
+              <h3 className="text-xl font-black text-green-700 truncate">₹{calcYearProfit.toFixed(0)}</h3>
+              <p className="text-[10px] font-bold text-emerald-700 mt-0.5 truncate">
+                આજે: ₹{calcTodayProfit.toFixed(0)} | મહિનો: ₹{calcMonthProfit.toFixed(0)}
+              </p>
             </div>
 
             <div
@@ -4555,7 +4638,7 @@ export default function App() {
             >
               <p className="text-[10px] font-bold text-neutral-500">🛒 કુલ ખરીદ માલ મૂલ્ય</p>
               <h3 className="text-sm sm:text-base font-black text-rose-600">₹{(displayCostStockValue || 0).toFixed(2)}</h3>
-              <span className="text-[9px] text-neutral-400 font-bold">ઓટો | ક્લિક કરી બદલો</span>
+              <span className="text-[9px] text-neutral-400 font-bold">હાજર માલ ખરીદ | ક્લિક કરી બદલો</span>
             </div>
 
             <div
@@ -4563,7 +4646,7 @@ export default function App() {
             >
               <p className="text-[10px] font-bold text-neutral-500">🏷️ કુલ વેચાણ મૂલ્ય (MRP)</p>
               <h3 className="text-sm sm:text-base font-black text-emerald-700">₹{(displaySellingStockValue || 0).toFixed(2)}</h3>
-              <span className="text-[9px] text-emerald-600 font-bold">નફો: +₹{Math.max(0, displaySellingStockValue - displayCostStockValue).toFixed(2)}</span>
+              <span className="text-[9px] text-emerald-700 font-bold">માલ પર અંદાજિત નફો: +₹{stockPotentialProfit.toFixed(2)}</span>
             </div>
 
             <div
