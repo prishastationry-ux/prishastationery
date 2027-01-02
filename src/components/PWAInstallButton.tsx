@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
-import { Monitor, X, Share } from 'lucide-react';
+import { Monitor, X, Share, Download, ChevronRight } from 'lucide-react';
+import { motion, AnimatePresence } from 'motion/react';
 
 export const PWAInstallButton: React.FC = () => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
@@ -39,9 +40,15 @@ export const PWAInstallButton: React.FC = () => {
           <span>📱 iPhone માં ડાઉનલોડ કરો</span>
         </button>
 
-        {showIOSGuide && (
+        <AnimatePresence>
+          {showIOSGuide && (
             <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-              <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-2xl border border-gray-100">
+              <motion.div
+                initial={{ opacity: 0, scale: 0.9 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.9 }}
+                className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-2xl border border-gray-100"
+              >
                 <div className="flex justify-between items-start">
                   <h3 className="text-base font-bold text-gray-900">iPhone કે iPad માં ડાઉનલોડ કરો</h3>
                   <button
@@ -73,9 +80,10 @@ export const PWAInstallButton: React.FC = () => {
                 >
                   સમજાઈ ગયું
                 </button>
-              </div>
+              </motion.div>
             </div>
           )}
+        </AnimatePresence>
       </>
     );
   }
