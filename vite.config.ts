@@ -179,7 +179,7 @@ export default defineConfig(() => {
             'vendor-firebase': ['firebase/app', 'firebase/auth', 'firebase/firestore'],
             'vendor-excel': ['xlsx'],
             'vendor-pdf': ['jspdf', 'html2canvas'],
-            'vendor-utils': ['motion', 'qrcode'],
+            'vendor-utils': ['qrcode'],
           },
         },
       },
