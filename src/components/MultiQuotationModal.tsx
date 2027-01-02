@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { X, Printer, Download, Sparkles, Plus, Trash2, FileText, CheckCircle2, Edit3, Building, Eye } from 'lucide-react';
 import { StoreSettings } from '../types';
+import { fmtFixed, safeNum } from '../lib/numberUtils';
 
 interface MultiQuotationModalProps {
   storeSettings: StoreSettings;
@@ -227,7 +228,7 @@ export default function MultiQuotationModal({
   };
 
   const calculateFirmTotal = (firmId: number) => {
-    return items.reduce((sum, item) => sum + (item.firmPrices[firmId] || item.basePrice) * item.qty, 0);
+    return items.reduce((sum, item) => sum + safeNum(item.firmPrices?.[firmId] ?? item.basePrice) * safeNum(item.qty, 1), 0);
   };
 
   // Direct Browser Print for single firm quotation
@@ -240,8 +241,8 @@ export default function MultiQuotationModal({
         <td style="padding: 6px; text-align: center; border-right: 1.2px solid #000;">${idx + 1}</td>
         <td style="padding: 6px; border-right: 1.2px solid #000;"><b>${it.name}</b></td>
         <td style="padding: 6px; text-align: center; border-right: 1.2px solid #000;">${it.qty} ${it.unit}</td>
-        <td style="padding: 6px; text-align: right; border-right: 1.2px solid #000;">₹${(it.firmPrices[firm.id] || it.basePrice).toFixed(2)}</td>
-        <td style="padding: 6px; text-align: right; font-weight: bold;">₹${((it.firmPrices[firm.id] || it.basePrice) * it.qty).toFixed(2)}</td>
+        <td style="padding: 6px; text-align: right; border-right: 1.2px solid #000;">₹${fmtFixed(it.firmPrices?.[firm.id] ?? it.basePrice)}</td>
+        <td style="padding: 6px; text-align: right; font-weight: bold;">₹${fmtFixed(safeNum(it.firmPrices?.[firm.id] ?? it.basePrice) * safeNum(it.qty, 1))}</td>
       </tr>
     `
       )
@@ -313,7 +314,7 @@ export default function MultiQuotationModal({
           </table>
 
           <div style="text-align: right; font-size: 14px; font-weight: 900; padding: 6px; border: 1.5px solid #000; background: #fafafa;">
-            કુલ રકમ (Total Amount): ₹${total.toFixed(2)}/-
+            કુલ રકમ (Total Amount): ₹${fmtFixed(total)}/-
           </div>
 
           <div style="margin-top: 12px; font-size: 10.5px; border-top: 1px dashed #000; padding-top: 6px;">
@@ -358,8 +359,8 @@ export default function MultiQuotationModal({
             <td style="padding: 6px; text-align: center; border-right: 1.2px solid #000;">${idx + 1}</td>
             <td style="padding: 6px; border-right: 1.2px solid #000;"><b>${it.name}</b></td>
             <td style="padding: 6px; text-align: center; border-right: 1.2px solid #000;">${it.qty} ${it.unit}</td>
-            <td style="padding: 6px; text-align: right; border-right: 1.2px solid #000;">₹${(it.firmPrices[firm.id] || it.basePrice).toFixed(2)}</td>
-            <td style="padding: 6px; text-align: right; font-weight: bold;">₹${((it.firmPrices[firm.id] || it.basePrice) * it.qty).toFixed(2)}</td>
+            <td style="padding: 6px; text-align: right; border-right: 1.2px solid #000;">₹${fmtFixed(it.firmPrices?.[firm.id] ?? it.basePrice)}</td>
+            <td style="padding: 6px; text-align: right; font-weight: bold;">₹${fmtFixed(safeNum(it.firmPrices?.[firm.id] ?? it.basePrice) * safeNum(it.qty, 1))}</td>
           </tr>
         `
           )
@@ -411,7 +412,7 @@ export default function MultiQuotationModal({
             </table>
 
             <div style="text-align: right; font-size: 14px; font-weight: 900; padding: 6px; border: 1.5px solid #000; background: #fafafa;">
-              કુલ રકમ (Total Amount): ₹${total.toFixed(2)}/-
+              કુલ રકમ (Total Amount): ₹${fmtFixed(total)}/-
             </div>
 
             <div style="margin-top: 12px; font-size: 10.5px; border-top: 1px dashed #000; padding-top: 6px;">
@@ -494,7 +495,7 @@ export default function MultiQuotationModal({
           .map(
             f => `
           <td style="padding: 5px; text-align: right; border-right: 1px solid #000; ${f.id === lowestFirm.id ? 'background: #f0fdf4; font-weight: 900;' : ''}">
-            ₹${((it.firmPrices[f.id] || it.basePrice) * it.qty).toFixed(2)}
+            ₹${fmtFixed(safeNum(it.firmPrices?.[f.id] ?? it.basePrice) * safeNum(it.qty, 1))}
           </td>
         `
           )
@@ -556,7 +557,7 @@ export default function MultiQuotationModal({
                   .map(
                     f => `
                   <td style="text-align: right; padding: 6px; ${f.id === lowestFirm.id ? 'background: #bbf7d0; font-size: 13px; font-weight: 900;' : ''}">
-                    ₹${calculateFirmTotal(f.id).toFixed(2)}
+                    ₹${fmtFixed(calculateFirmTotal(f.id))}
                     ${f.id === lowestFirm.id ? '<br/><span class="l1-badge">L1 LOWEST</span>' : ''}
                   </td>
                 `
@@ -568,7 +569,7 @@ export default function MultiQuotationModal({
 
           <div style="margin-top: 15px; border-top: 1px solid #000; padding-top: 8px;">
             <b>તારણ / ભલામણ (Purchase Committee Recommendation):</b><br/>
-            ઉપરોક્ત સરખામણી પત્રક જોતા સૌથી ઓછા ભાવ <b>${lowestFirm.name} (₹${lowestTotal.toFixed(2)})</b> ના હોવાથી L1 તરીકે મંજૂર કરવા યોગ્ય જણાય છે.
+            ઉપરોક્ત સરખામણી પત્રક જોતા સૌથી ઓછા ભાવ <b>${lowestFirm.name} (₹${fmtFixed(lowestTotal)})</b> ના હોવાથી L1 તરીકે મંજૂર કરવા યોગ્ય જણાય છે.
           </div>
 
           <div style="margin-top: 40px; display: flex; justify-content: space-between; text-align: center; font-weight: bold;">
@@ -907,7 +908,7 @@ export default function MultiQuotationModal({
                               : ''
                           }`}
                         >
-                          ₹{calculateFirmTotal(f.id).toFixed(2)}
+                          ₹{fmtFixed(calculateFirmTotal(f.id))}
                         </td>
                       );
                     })}

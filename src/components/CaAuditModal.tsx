@@ -28,6 +28,7 @@ import {
   KhataAccount
 } from '../types';
 import { calculateGstBreakup, detectHsnAndGst } from '../lib/gstHsnMaster';
+import { fmtFixed, safeNum } from '../lib/numberUtils';
 
 interface CaAuditModalProps {
   isOpen: boolean;
@@ -149,19 +150,28 @@ export const CaAuditModal: React.FC<CaAuditModalProps> = ({
   );
 
   // Financial aggregates
-  const totalSalesAmount = filteredOrders.reduce((sum, o) => sum + (Number(o.total) || 0), 0);
+  const totalSalesAmount = filteredOrders.reduce((sum, o) => sum + safeNum(o.total), 0);
   const totalCostOfGoodsSold = filteredOrders.reduce((sum, o) => {
-    const cost = o.items.reduce((c, it) => {
-      const prod = products.find(p => p.id === it.productId || p.nameGu === it.name || p.nameEn === it.name);
-      const unitCost = prod?.costPrice ? Number(prod.costPrice) : Number(it.price) * 0.7;
-      return c + unitCost * (it.qty || 1);
+    const cost = (o.items || []).reduce((c, it) => {
+      const cleanName = String(it.name || '').replace(/\s*\(છૂટક\)\s*$/, '').trim().toLowerCase();
+      const prod = products.find(
+        p => p.id === it.productId || p.nameGu === it.name || p.nameEn === it.name || (p.nameGu || '').trim().toLowerCase() === cleanName
+      );
+      const isLoose = Boolean(it.isLoose || (it.name && String(it.name).includes('(છૂટક)')));
+      const boxPacking = safeNum(prod?.boxPackingQty, 10) || 10;
+      const unitCost = safeNum(prod?.costPrice) > 0
+        ? (isLoose
+            ? (safeNum(prod?.looseCostPrice) > 0 ? safeNum(prod?.looseCostPrice) : safeNum(prod?.costPrice) / boxPacking)
+            : safeNum(prod?.costPrice))
+        : safeNum(it.price) * 0.7;
+      return c + unitCost * safeNum(it.qty, 1);
     }, 0);
     return sum + cost;
   }, 0);
 
   const totalGrossProfit = totalSalesAmount - totalCostOfGoodsSold;
-  const totalPurchasesAmount = filteredPurchases.reduce((sum, p) => sum + (Number(p.totalAmount) || 0), 0);
-  const totalExpensesAmount = filteredExpenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+  const totalPurchasesAmount = filteredPurchases.reduce((sum, p) => sum + safeNum(p.totalAmount), 0);
+  const totalExpensesAmount = filteredExpenses.reduce((sum, e) => sum + safeNum(e.amount), 0);
   const netEstimatedProfit = totalGrossProfit - totalExpensesAmount;
 
   // Closing Stock Valuation
@@ -256,21 +266,22 @@ export const CaAuditModal: React.FC<CaAuditModalProps> = ({
     const hsnAggregator: Record<string, { desc: string; unit: string; totalQty: number; totalVal: number; taxableVal: number; cgst: number; sgst: number }> = {};
 
     filteredOrders.forEach((o) => {
+      const safeItems = Array.isArray(o.items) ? o.items : [];
       const breakup = calculateGstBreakup(
-        o.items.map(it => ({
+        safeItems.map(it => ({
           name: it.name,
-          qty: it.qty,
-          price: it.price,
+          qty: safeNum(it.qty, 1),
+          price: safeNum(it.price),
           hsnCode: it.hsnCode,
           gstRate: it.gstRate
         })),
-        o.discount || 0
+        safeNum(o.discount)
       );
 
-      totalTaxableVal += breakup.totalTaxableValue;
-      totalCgstVal += breakup.totalCgst;
-      totalSgstVal += breakup.totalSgst;
-      totalGrossVal += Number(o.total) || 0;
+      totalTaxableVal += safeNum(breakup.totalTaxableValue);
+      totalCgstVal += safeNum(breakup.totalCgst);
+      totalSgstVal += safeNum(breakup.totalSgst);
+      totalGrossVal += safeNum(o.total);
 
       // Group into HSN Summary
       breakup.rows.forEach(hs => {
@@ -316,18 +327,19 @@ export const CaAuditModal: React.FC<CaAuditModalProps> = ({
             'HSN/SAC Code': hsn,
             'Quantity': it.qty,
             'Unit': it.unit || 'NOS',
-            'Item Rate (₹)': Number(it.price).toFixed(2),
-            'Taxable Value (₹)': taxable.toFixed(2),
-            'CGST Rate (%)': (rate / 2).toFixed(1),
-            'CGST Amount (₹)': cgst.toFixed(2),
-            'SGST Rate (%)': (rate / 2).toFixed(1),
-            'SGST Amount (₹)': sgst.toFixed(2),
-            'Total Invoice Value (₹)': idx === 0 ? Number(o.total).toFixed(2) : '',
+            'Item Rate (₹)': fmtFixed(it.price),
+            'Taxable Value (₹)': fmtFixed(taxable),
+            'CGST Rate (%)': fmtFixed(rate / 2, 1),
+            'CGST Amount (₹)': fmtFixed(cgst),
+            'SGST Rate (%)': fmtFixed(rate / 2, 1),
+            'SGST Amount (₹)': fmtFixed(sgst),
+            'Total Invoice Value (₹)': idx === 0 ? fmtFixed(o.total) : '',
             'Payment Mode': o.paymentMode,
             'Payment Status': o.paymentStatus || 'Paid'
           });
         });
       } else {
+        const ordTotal = safeNum(o.total);
         salesRows.push({
           'Invoice No': o.invoiceNo,
           'Invoice Date': o.date,
@@ -337,13 +349,13 @@ export const CaAuditModal: React.FC<CaAuditModalProps> = ({
           'HSN/SAC Code': '9983',
           'Quantity': 1,
           'Unit': 'NOS',
-          'Item Rate (₹)': Number(o.total).toFixed(2),
-          'Taxable Value (₹)': (Number(o.total) / 1.18).toFixed(2),
+          'Item Rate (₹)': fmtFixed(ordTotal),
+          'Taxable Value (₹)': fmtFixed(ordTotal / 1.18),
           'CGST Rate (%)': '9.0',
-          'CGST Amount (₹)': ((Number(o.total) - Number(o.total) / 1.18) / 2).toFixed(2),
+          'CGST Amount (₹)': fmtFixed((ordTotal - ordTotal / 1.18) / 2),
           'SGST Rate (%)': '9.0',
-          'SGST Amount (₹)': ((Number(o.total) - Number(o.total) / 1.18) / 2).toFixed(2),
-          'Total Invoice Value (₹)': Number(o.total).toFixed(2),
+          'SGST Amount (₹)': fmtFixed((ordTotal - ordTotal / 1.18) / 2),
+          'Total Invoice Value (₹)': fmtFixed(ordTotal),
           'Payment Mode': o.paymentMode,
           'Payment Status': o.paymentStatus || 'Paid'
         });
@@ -361,12 +373,12 @@ export const CaAuditModal: React.FC<CaAuditModalProps> = ({
       'Quantity': '',
       'Unit': '',
       'Item Rate (₹)': '',
-      'Taxable Value (₹)': totalTaxableVal.toFixed(2),
+      'Taxable Value (₹)': fmtFixed(totalTaxableVal),
       'CGST Rate (%)': '',
-      'CGST Amount (₹)': totalCgstVal.toFixed(2),
+      'CGST Amount (₹)': fmtFixed(totalCgstVal),
       'SGST Rate (%)': '',
-      'SGST Amount (₹)': totalSgstVal.toFixed(2),
-      'Total Invoice Value (₹)': totalGrossVal.toFixed(2),
+      'SGST Amount (₹)': fmtFixed(totalSgstVal),
+      'Total Invoice Value (₹)': fmtFixed(totalGrossVal),
       'Payment Mode': '',
       'Payment Status': ''
     });
@@ -380,12 +392,12 @@ export const CaAuditModal: React.FC<CaAuditModalProps> = ({
       'Description': data.desc,
       'UQC (Unit)': data.unit,
       'Total Quantity': data.totalQty,
-      'Total Value (₹)': data.totalVal.toFixed(2),
-      'Taxable Value (₹)': data.taxableVal.toFixed(2),
-      'Central Tax CGST (₹)': data.cgst.toFixed(2),
-      'State Tax SGST (₹)': data.sgst.toFixed(2),
+      'Total Value (₹)': fmtFixed(data.totalVal),
+      'Taxable Value (₹)': fmtFixed(data.taxableVal),
+      'Central Tax CGST (₹)': fmtFixed(data.cgst),
+      'State Tax SGST (₹)': fmtFixed(data.sgst),
       'Integrated Tax IGST (₹)': '0.00',
-      'Total Tax Amount (₹)': (data.cgst + data.sgst).toFixed(2)
+      'Total Tax Amount (₹)': fmtFixed(safeNum(data.cgst) + safeNum(data.sgst))
     }));
     const wsHsn = XLSX.utils.json_to_sheet(hsnRows.length > 0 ? hsnRows : [{ 'HSN/SAC Code': 'No Data' }]);
     XLSX.utils.book_append_sheet(wb, wsHsn, 'HSN_SAC_Summary');
@@ -398,7 +410,7 @@ export const CaAuditModal: React.FC<CaAuditModalProps> = ({
       'Supplier / Vendor Name': p.supplierName,
       'Items Count': p.itemsCount || 1,
       'Payment Status': p.paymentStatus || 'Paid',
-      'Total Purchase Amount (₹)': Number(p.totalAmount).toFixed(2)
+      'Total Purchase Amount (₹)': fmtFixed(p.totalAmount)
     }));
     const wsPurchases = XLSX.utils.json_to_sheet(purchaseRows.length > 0 ? purchaseRows : [{ 'Sr No': 'No Purchases' }]);
     XLSX.utils.book_append_sheet(wb, wsPurchases, 'Purchases_GSTR2');
@@ -410,7 +422,7 @@ export const CaAuditModal: React.FC<CaAuditModalProps> = ({
       'Category': e.category,
       'Title / Expense Head': e.title,
       'Notes': e.notes || '-',
-      'Amount (₹)': Number(e.amount).toFixed(2)
+      'Amount (₹)': fmtFixed(e.amount)
     }));
     const wsExpenses = XLSX.utils.json_to_sheet(expenseRows.length > 0 ? expenseRows : [{ 'Sr No': 'No Expenses' }]);
     XLSX.utils.book_append_sheet(wb, wsExpenses, 'Expense_Register');
@@ -418,7 +430,7 @@ export const CaAuditModal: React.FC<CaAuditModalProps> = ({
     // --- TAB 5: CLOSING STOCK VALUATION ---
     const stockRows: any[] = products.map((p, idx) => {
       const units = typeof p.stock === 'number' ? Math.max(0, p.stock) : 0;
-      const cost = Number(p.costPrice) || (Number(p.price) * 0.7) || 0;
+      const cost = safeNum(p.costPrice) || (safeNum(p.price) * 0.7) || 0;
       const costVal = units * cost;
       return {
         'Sr No': idx + 1,
@@ -428,10 +440,10 @@ export const CaAuditModal: React.FC<CaAuditModalProps> = ({
         'HSN Code': p.hsnCode || detectHsnAndGst(p.nameGu).hsnCode,
         'Stock Quantity': units,
         'Unit': p.unit || 'NOS',
-        'Cost Price (₹)': cost.toFixed(2),
-        'Total Cost Valuation (₹)': costVal.toFixed(2),
-        'Selling Price (₹)': Number(p.price).toFixed(2),
-        'MRP (₹)': p.mrp ? Number(p.mrp).toFixed(2) : ''
+        'Cost Price (₹)': fmtFixed(cost),
+        'Total Cost Valuation (₹)': fmtFixed(costVal),
+        'Selling Price (₹)': fmtFixed(p.price),
+        'MRP (₹)': p.mrp ? fmtFixed(p.mrp) : ''
       };
     });
     const wsStock = XLSX.utils.json_to_sheet(stockRows);
@@ -444,16 +456,16 @@ export const CaAuditModal: React.FC<CaAuditModalProps> = ({
       { 'Particulars': 'PAN', 'Amount (₹)': storeSettings.panNumber || 'N/A' },
       { 'Particulars': 'Audit Period', 'Amount (₹)': getPeriodLabel() },
       { 'Particulars': '----------------------------------------', 'Amount (₹)': '-----------------' },
-      { 'Particulars': 'Total Gross Sales (Revenue)', 'Amount (₹)': totalGrossVal.toFixed(2) },
-      { 'Particulars': 'Total Taxable Turnover', 'Amount (₹)': totalTaxableVal.toFixed(2) },
-      { 'Particulars': 'Total Output CGST (Payable)', 'Amount (₹)': totalCgstVal.toFixed(2) },
-      { 'Particulars': 'Total Output SGST (Payable)', 'Amount (₹)': totalSgstVal.toFixed(2) },
-      { 'Particulars': 'Total Output GST (CGST + SGST)', 'Amount (₹)': (totalCgstVal + totalSgstVal).toFixed(2) },
+      { 'Particulars': 'Total Gross Sales (Revenue)', 'Amount (₹)': fmtFixed(totalGrossVal) },
+      { 'Particulars': 'Total Taxable Turnover', 'Amount (₹)': fmtFixed(totalTaxableVal) },
+      { 'Particulars': 'Total Output CGST (Payable)', 'Amount (₹)': fmtFixed(totalCgstVal) },
+      { 'Particulars': 'Total Output SGST (Payable)', 'Amount (₹)': fmtFixed(totalSgstVal) },
+      { 'Particulars': 'Total Output GST (CGST + SGST)', 'Amount (₹)': fmtFixed(totalCgstVal + totalSgstVal) },
       { 'Particulars': '----------------------------------------', 'Amount (₹)': '-----------------' },
-      { 'Particulars': 'Total Purchases (Cost of Goods)', 'Amount (₹)': totalPurchasesAmount.toFixed(2) },
-      { 'Particulars': 'Total Operating Expenses', 'Amount (₹)': totalExpensesAmount.toFixed(2) },
-      { 'Particulars': 'Estimated Net Operating Profit', 'Amount (₹)': (totalGrossVal - totalPurchasesAmount - totalExpensesAmount).toFixed(2) },
-      { 'Particulars': 'Closing Stock Cost Valuation', 'Amount (₹)': totalStockCostValuation.toFixed(2) }
+      { 'Particulars': 'Total Purchases (Cost of Goods)', 'Amount (₹)': fmtFixed(totalPurchasesAmount) },
+      { 'Particulars': 'Total Operating Expenses', 'Amount (₹)': fmtFixed(totalExpensesAmount) },
+      { 'Particulars': 'Estimated Net Operating Profit', 'Amount (₹)': fmtFixed(totalGrossVal - totalPurchasesAmount - totalExpensesAmount) },
+      { 'Particulars': 'Closing Stock Cost Valuation', 'Amount (₹)': fmtFixed(totalStockCostValuation) }
     ];
     const wsCaSummary = XLSX.utils.json_to_sheet(caSummaryRows);
     XLSX.utils.book_append_sheet(wb, wsCaSummary, 'CA_Tax_Summary');
@@ -477,7 +489,7 @@ export const CaAuditModal: React.FC<CaAuditModalProps> = ({
       csvContent += `ક્રમ,તારીખ,બિલ નંબર,ગ્રાહકનું નામ,મોબાઇલ નંબર,સરનામું,આઇટમ્સ વિગત,પેમેન્ટ મોડ,સ્થિતિ,કુલ રકમ (₹)\n`;
 
       filteredOrders.forEach((o, idx) => {
-        const itemsSummary = o.items.map(it => `${it.name} (${it.qty} x ₹${it.price})`).join('; ');
+        const itemsSummary = (o.items || []).map(it => `${it.name} (${it.qty} x ₹${it.price})`).join('; ');
         csvContent += [
           idx + 1,
           escapeCsv(o.date),
@@ -488,11 +500,11 @@ export const CaAuditModal: React.FC<CaAuditModalProps> = ({
           escapeCsv(itemsSummary),
           escapeCsv(o.paymentMode),
           escapeCsv(o.paymentStatus),
-          Number(o.total).toFixed(2)
+          fmtFixed(o.total)
         ].join(',') + '\n';
       });
 
-      csvContent += `\nકુલ વેચાણ રકમ,₹${totalSalesAmount.toFixed(2)},કુલ બિલ સંખ્યા,${filteredOrders.length}\n\n`;
+      csvContent += `\nકુલ વેચાણ રકમ,₹${fmtFixed(totalSalesAmount)},કુલ બિલ સંખ્યા,${filteredOrders.length}\n\n`;
     }
 
     if (type === 'purchases' || type === 'all_package') {
@@ -506,10 +518,10 @@ export const CaAuditModal: React.FC<CaAuditModalProps> = ({
           escapeCsv(p.supplierName),
           escapeCsv(`${p.itemsCount || 1} આઇટમ્સ`),
           escapeCsv(p.paymentStatus || 'Paid'),
-          Number(p.totalAmount).toFixed(2)
+          fmtFixed(p.totalAmount)
         ].join(',') + '\n';
       });
-      csvContent += `\nકુલ ખરીદી રકમ,₹${totalPurchasesAmount.toFixed(2)}\n\n`;
+      csvContent += `\nકુલ ખરીદી રકમ,₹${fmtFixed(totalPurchasesAmount)}\n\n`;
     }
 
     if (type === 'expenses' || type === 'all_package') {
@@ -522,10 +534,10 @@ export const CaAuditModal: React.FC<CaAuditModalProps> = ({
           escapeCsv(e.category),
           escapeCsv(e.title),
           escapeCsv(e.notes || '-'),
-          Number(e.amount).toFixed(2)
+          fmtFixed(e.amount)
         ].join(',') + '\n';
       });
-      csvContent += `\nકુલ ખર્ચ રકમ,₹${totalExpensesAmount.toFixed(2)}\n\n`;
+      csvContent += `\nકુલ ખર્ચ રકમ,₹${fmtFixed(totalExpensesAmount)}\n\n`;
     }
 
     if (type === 'stock' || type === 'all_package') {
@@ -533,7 +545,7 @@ export const CaAuditModal: React.FC<CaAuditModalProps> = ({
       csvContent += `ક્રમ,પ્રોડક્ટનું નામ,કેટેગરી,હાજર જથ્થો,એકમ,પડતર ભાવ (Cost ₹),કુલ પડતર કિંમત (₹),વેચાણ ભાવ (Sale ₹),MRP (₹)\n`;
       products.forEach((p, idx) => {
         const units = typeof p.stock === 'number' ? Math.max(0, p.stock) : 0;
-        const cost = Number(p.costPrice) || (Number(p.price) * 0.7) || 0;
+        const cost = safeNum(p.costPrice) || (safeNum(p.price) * 0.7) || 0;
         const costVal = units * cost;
         csvContent += [
           idx + 1,
@@ -541,13 +553,13 @@ export const CaAuditModal: React.FC<CaAuditModalProps> = ({
           escapeCsv(p.category),
           units,
           escapeCsv(p.unit || 'નંગ'),
-          cost.toFixed(2),
-          costVal.toFixed(2),
-          Number(p.price).toFixed(2),
-          p.mrp ? Number(p.mrp).toFixed(2) : ''
+          fmtFixed(cost),
+          fmtFixed(costVal),
+          fmtFixed(p.price),
+          p.mrp ? fmtFixed(p.mrp) : ''
         ].join(',') + '\n';
       });
-      csvContent += `\nકુલ સ્ટોક પડતર મૂલ્ય,₹${totalStockCostValuation.toFixed(2)},કુલ વેચાણ મૂલ્ય,₹${totalStockSalesValuation.toFixed(2)}\n\n`;
+      csvContent += `\nકુલ સ્ટોક પડતર મૂલ્ય,₹${fmtFixed(totalStockCostValuation)},કુલ વેચાણ મૂલ્ય,₹${fmtFixed(totalStockSalesValuation)}\n\n`;
     }
 
     // Trigger download
@@ -634,24 +646,24 @@ export const CaAuditModal: React.FC<CaAuditModalProps> = ({
       <!-- Left Column: Trading & Sales -->
       <div class="grid-cell">
         <div class="table-title">૧. ટર્નઓવર & વેચાણ વિગત (TRADING / SALES)</div>
-        <div class="stat-row"><span>કુલ ગ્રોસ વેચાણ (Turnover):</span><span class="stat-val">₹${totalSalesAmount.toFixed(2)}</span></div>
-        <div class="stat-row"><span>વેચેલ માલની પડતર કિંમત (COGS):</span><span class="stat-val">-₹${totalCostOfGoodsSold.toFixed(2)}</span></div>
-        <div class="stat-row" style="font-weight: 800; color: #1e3a8a;"><span>કુલ ગ્રોસ નફો (Gross Profit):</span><span class="stat-val">₹${totalGrossProfit.toFixed(2)}</span></div>
-        <div class="stat-row"><span>કુલ નવી માલ ખરીદી (Purchases):</span><span class="stat-val">₹${totalPurchasesAmount.toFixed(2)}</span></div>
+        <div class="stat-row"><span>કુલ ગ્રોસ વેચાણ (Turnover):</span><span class="stat-val">₹${fmtFixed(totalSalesAmount)}</span></div>
+        <div class="stat-row"><span>વેચેલ માલની પડતર કિંમત (COGS):</span><span class="stat-val">-₹${fmtFixed(totalCostOfGoodsSold)}</span></div>
+        <div class="stat-row" style="font-weight: 800; color: #1e3a8a;"><span>કુલ ગ્રોસ નફો (Gross Profit):</span><span class="stat-val">₹${fmtFixed(totalGrossProfit)}</span></div>
+        <div class="stat-row"><span>કુલ નવી માલ ખરીદી (Purchases):</span><span class="stat-val">₹${fmtFixed(totalPurchasesAmount)}</span></div>
       </div>
 
       <!-- Right Column: P&L Expenses & Net Profit -->
       <div class="grid-cell">
         <div class="table-title">૨. નફા-નુકસાન હિસાબ (PROFIT & LOSS A/C)</div>
-        <div class="stat-row"><span>ગ્રોસ નફો (Gross Profit):</span><span class="stat-val">₹${totalGrossProfit.toFixed(2)}</span></div>
-        <div class="stat-row"><span>કુલ પરચુરણ દુકાન ખર્ચ (Expenses):</span><span class="stat-val">-₹${totalExpensesAmount.toFixed(2)}</span></div>
+        <div class="stat-row"><span>ગ્રોસ નફો (Gross Profit):</span><span class="stat-val">₹${fmtFixed(totalGrossProfit)}</span></div>
+        <div class="stat-row"><span>કુલ પરચુરણ દુકાન ખર્ચ (Expenses):</span><span class="stat-val">-₹${fmtFixed(totalExpensesAmount)}</span></div>
         <div class="stat-row highlight-net">
           <span>ચોખ્ખો અંદાજિત નફો (Net Profit):</span>
-          <span>₹${netEstimatedProfit.toFixed(2)}</span>
+          <span>₹${fmtFixed(netEstimatedProfit)}</span>
         </div>
         <div class="stat-row" style="margin-top: 4px;">
           <span>નફાનો અંદાજિત દર (Net Margin %):</span>
-          <span class="stat-val">${totalSalesAmount > 0 ? ((netEstimatedProfit / totalSalesAmount) * 100).toFixed(1) : 0}%</span>
+          <span class="stat-val">${totalSalesAmount > 0 ? fmtFixed((netEstimatedProfit / totalSalesAmount) * 100, 1) : 0}%</span>
         </div>
       </div>
     </div>
@@ -664,16 +676,16 @@ export const CaAuditModal: React.FC<CaAuditModalProps> = ({
         <div class="table-title">૩. ક્લોઝિંગ સ્ટોક મૂલ્યાંકન (CLOSING INVENTORY)</div>
         <div class="stat-row"><span>કુલ ઉપલબ્ધ પ્રોડક્ટ આઇટમ્સ:</span><span class="stat-val">${products.length} આઇટમ્સ</span></div>
         <div class="stat-row"><span>કુલ સ્ટોક નંગ (Physical Units):</span><span class="stat-val">${totalStockUnits} નંગ</span></div>
-        <div class="stat-row" style="font-weight: 800;"><span>સ્ટોક પડતર મૂલ્ય (Cost Valuation):</span><span class="stat-val">₹${totalStockCostValuation.toFixed(2)}</span></div>
-        <div class="stat-row"><span>સ્ટોક અંદાજિત વેચાણ મૂલ્ય (Market):</span><span class="stat-val">₹${totalStockSalesValuation.toFixed(2)}</span></div>
+        <div class="stat-row" style="font-weight: 800;"><span>સ્ટોક પડતર મૂલ્ય (Cost Valuation):</span><span class="stat-val">₹${fmtFixed(totalStockCostValuation)}</span></div>
+        <div class="stat-row"><span>સ્ટોક અંદાજિત વેચાણ મૂલ્ય (Market):</span><span class="stat-val">₹${fmtFixed(totalStockSalesValuation)}</span></div>
       </div>
 
       <div class="grid-cell">
         <div class="table-title">૪. લેણાં & રોકડ સિલક (RECEIVABLES & CASH)</div>
-        <div class="stat-row"><span>ગ્રાહકો પાસેથી બાકી ઉધાર (Debtors):</span><span class="stat-val">₹${totalReceivables.toFixed(2)}</span></div>
-        <div class="stat-row"><span>રોજમેળ જમા (Inflow):</span><span class="stat-val">₹${totalRojmelJama.toFixed(2)}</span></div>
-        <div class="stat-row"><span>રોજમેળ જાવક (Outflow):</span><span class="stat-val">₹${totalRojmelUdhar.toFixed(2)}</span></div>
-        <div class="stat-row" style="font-weight: 800;"><span>નેટ રોકડ સિલક (Net Rojmel):</span><span class="stat-val">₹${rojmelNetBalance.toFixed(2)}</span></div>
+        <div class="stat-row"><span>ગ્રાહકો પાસેથી બાકી ઉધાર (Debtors):</span><span class="stat-val">₹${fmtFixed(totalReceivables)}</span></div>
+        <div class="stat-row"><span>રોજમેળ જમા (Inflow):</span><span class="stat-val">₹${fmtFixed(totalRojmelJama)}</span></div>
+        <div class="stat-row"><span>રોજમેળ જાવક (Outflow):</span><span class="stat-val">₹${fmtFixed(totalRojmelUdhar)}</span></div>
+        <div class="stat-row" style="font-weight: 800;"><span>નેટ રોકડ સિલક (Net Rojmel):</span><span class="stat-val">₹${fmtFixed(rojmelNetBalance)}</span></div>
       </div>
     </div>
   </div>
@@ -988,7 +1000,7 @@ export const CaAuditModal: React.FC<CaAuditModalProps> = ({
                     ₹{netEstimatedProfit.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
                   </div>
                   <div className="text-[10.5px] font-bold text-emerald-700 mt-0.5">
-                    માર્જિન: {totalSalesAmount > 0 ? ((netEstimatedProfit / totalSalesAmount) * 100).toFixed(1) : 0}%
+                    માર્જિન: {totalSalesAmount > 0 ? fmtFixed((netEstimatedProfit / totalSalesAmount) * 100, 1) : 0}%
                   </div>
                 </div>
               </div>
@@ -1011,11 +1023,11 @@ export const CaAuditModal: React.FC<CaAuditModalProps> = ({
                     </div>
                     <div className="flex justify-between text-blue-900 font-bold border-t pt-1">
                       <span>પડતર મૂલ્ય (Cost Value):</span>
-                      <span>₹{totalStockCostValuation.toFixed(2)}</span>
+                      <span>₹{fmtFixed(totalStockCostValuation)}</span>
                     </div>
                     <div className="flex justify-between text-neutral-600">
                       <span>વેચાણ મૂલ્ય (Selling Value):</span>
-                      <span>₹{totalStockSalesValuation.toFixed(2)}</span>
+                      <span>₹{fmtFixed(totalStockSalesValuation)}</span>
                     </div>
                   </div>
                 </div>
@@ -1032,7 +1044,7 @@ export const CaAuditModal: React.FC<CaAuditModalProps> = ({
                     </div>
                     <div className="flex justify-between text-red-700 font-bold border-t pt-1">
                       <span>ગ્રાહકો પાસે કુલ બાકી ઉધાર:</span>
-                      <span>₹{totalReceivables.toFixed(2)}</span>
+                      <span>₹{fmtFixed(totalReceivables)}</span>
                     </div>
                     <div className="text-[11px] text-neutral-500 pt-1">
                       * CA માટે ગ્રાહકોના બાકી લેણાંનું સ્ટેટમેન્ટ
@@ -1048,15 +1060,15 @@ export const CaAuditModal: React.FC<CaAuditModalProps> = ({
                   <div className="space-y-1.5 text-xs">
                     <div className="flex justify-between">
                       <span className="text-neutral-600">રોજમેળ આવક (જમા):</span>
-                      <span className="font-bold text-emerald-700">₹{totalRojmelJama.toFixed(2)}</span>
+                      <span className="font-bold text-emerald-700">₹{fmtFixed(totalRojmelJama)}</span>
                     </div>
                     <div className="flex justify-between">
                       <span className="text-neutral-600">રોજમેળ જાવક (ઉધાર):</span>
-                      <span className="font-bold text-red-700">₹{totalRojmelUdhar.toFixed(2)}</span>
+                      <span className="font-bold text-red-700">₹{fmtFixed(totalRojmelUdhar)}</span>
                     </div>
                     <div className="flex justify-between text-black font-black border-t pt-1">
                       <span>નેટ રોકડ સિલક (Net Cash):</span>
-                      <span>₹{rojmelNetBalance.toFixed(2)}</span>
+                      <span>₹{fmtFixed(rojmelNetBalance)}</span>
                     </div>
                   </div>
                 </div>
@@ -1140,8 +1152,8 @@ export const CaAuditModal: React.FC<CaAuditModalProps> = ({
                           <td className="p-2.5 font-black text-blue-900">{o.invoiceNo}</td>
                           <td className="p-2.5 font-bold text-neutral-800">{o.customerName}</td>
                           <td className="p-2.5 text-neutral-600">{o.mobile}</td>
-                          <td className="p-2.5 max-w-[200px] truncate" title={o.items.map(i => `${i.name} (${i.qty})`).join(', ')}>
-                            {o.items.map(i => `${i.name} x ${i.qty}`).join(', ')}
+                          <td className="p-2.5 max-w-[200px] truncate" title={(o.items || []).map(i => `${i.name} (${i.qty})`).join(', ')}>
+                            {(o.items || []).map(i => `${i.name} x ${i.qty}`).join(', ')}
                           </td>
                           <td className="p-2.5">
                             <span className="bg-neutral-100 text-neutral-700 px-1.5 py-0.5 rounded text-[10px] font-bold">
@@ -1149,7 +1161,7 @@ export const CaAuditModal: React.FC<CaAuditModalProps> = ({
                             </span>
                           </td>
                           <td className="p-2.5 text-right font-black text-black">
-                            ₹{Number(o.total).toFixed(2)}
+                            ₹{fmtFixed(o.total)}
                           </td>
                         </tr>
                       ))
@@ -1159,7 +1171,7 @@ export const CaAuditModal: React.FC<CaAuditModalProps> = ({
                     <tfoot className="bg-neutral-100 border-t font-black text-black">
                       <tr>
                         <td colSpan={7} className="p-2.5 text-right">કુલ વેચાણ સરવાળો:</td>
-                        <td className="p-2.5 text-right text-blue-900">₹{totalSalesAmount.toFixed(2)}</td>
+                        <td className="p-2.5 text-right text-blue-900">₹{fmtFixed(totalSalesAmount)}</td>
                       </tr>
                     </tfoot>
                   )}
@@ -1229,7 +1241,7 @@ export const CaAuditModal: React.FC<CaAuditModalProps> = ({
                           <td className="p-2.5">{p.itemsCount || 1} આઇટમ્સ</td>
                           <td className="p-2.5 text-neutral-600">{p.paymentStatus === 'Paid' ? 'ચૂકવેલ' : 'બાકી'}</td>
                           <td className="p-2.5 text-right font-black text-black">
-                            ₹{Number(p.totalAmount).toFixed(2)}
+                            ₹{fmtFixed(p.totalAmount)}
                           </td>
                           <td className="p-2.5 text-center">
                             {onDeletePurchase && (
@@ -1252,7 +1264,7 @@ export const CaAuditModal: React.FC<CaAuditModalProps> = ({
                     <tfoot className="bg-neutral-100 border-t font-black text-black">
                       <tr>
                         <td colSpan={6} className="p-2.5 text-right">કુલ ખરીદી સરવાળો:</td>
-                        <td className="p-2.5 text-right text-purple-900">₹{totalPurchasesAmount.toFixed(2)}</td>
+                        <td className="p-2.5 text-right text-purple-900">₹{fmtFixed(totalPurchasesAmount)}</td>
                         <td></td>
                       </tr>
                     </tfoot>
@@ -1321,7 +1333,7 @@ export const CaAuditModal: React.FC<CaAuditModalProps> = ({
                           <td className="p-2.5 text-neutral-700">{e.title}</td>
                           <td className="p-2.5 text-neutral-600">{e.notes || '-'}</td>
                           <td className="p-2.5 text-right font-black text-red-700">
-                            ₹{Number(e.amount).toFixed(2)}
+                            ₹{fmtFixed(e.amount)}
                           </td>
                           <td className="p-2.5 text-center">
                             {onDeleteExpense && (
@@ -1344,7 +1356,7 @@ export const CaAuditModal: React.FC<CaAuditModalProps> = ({
                     <tfoot className="bg-neutral-100 border-t font-black text-black">
                       <tr>
                         <td colSpan={5} className="p-2.5 text-right">કુલ ખર્ચ સરવાળો:</td>
-                        <td className="p-2.5 text-right text-red-700">₹{totalExpensesAmount.toFixed(2)}</td>
+                        <td className="p-2.5 text-right text-red-700">₹{fmtFixed(totalExpensesAmount)}</td>
                         <td></td>
                       </tr>
                     </tfoot>
@@ -1398,10 +1410,10 @@ export const CaAuditModal: React.FC<CaAuditModalProps> = ({
                           <td className="p-2.5 text-center font-bold">
                             {units} {p.unit || 'નંગ'}
                           </td>
-                          <td className="p-2.5 text-right">₹{cost.toFixed(2)}</td>
-                          <td className="p-2.5 text-right font-black text-blue-900">₹{costVal.toFixed(2)}</td>
-                          <td className="p-2.5 text-right font-bold text-neutral-800">₹{Number(p.price).toFixed(2)}</td>
-                          <td className="p-2.5 text-right text-neutral-500">{p.mrp ? `₹${Number(p.mrp).toFixed(2)}` : '-'}</td>
+                          <td className="p-2.5 text-right">₹{fmtFixed(cost)}</td>
+                          <td className="p-2.5 text-right font-black text-blue-900">₹{fmtFixed(costVal)}</td>
+                          <td className="p-2.5 text-right font-bold text-neutral-800">₹{fmtFixed(p.price)}</td>
+                          <td className="p-2.5 text-right text-neutral-500">{p.mrp ? `₹${fmtFixed(p.mrp)}` : '-'}</td>
                         </tr>
                       );
                     })}
@@ -1409,7 +1421,7 @@ export const CaAuditModal: React.FC<CaAuditModalProps> = ({
                   <tfoot className="bg-neutral-100 border-t font-black text-black">
                     <tr>
                       <td colSpan={5} className="p-2.5 text-right">કુલ સ્ટોક પડતર મૂલ્ય:</td>
-                      <td className="p-2.5 text-right text-blue-900">₹{totalStockCostValuation.toFixed(2)}</td>
+                      <td className="p-2.5 text-right text-blue-900">₹{fmtFixed(totalStockCostValuation)}</td>
                       <td colSpan={2}></td>
                     </tr>
                   </tfoot>
@@ -1464,10 +1476,10 @@ export const CaAuditModal: React.FC<CaAuditModalProps> = ({
                           </td>
                           <td className="p-2.5 text-neutral-600">{r.paymentMode || 'Cash'}</td>
                           <td className="p-2.5 text-right font-bold text-emerald-700">
-                            {r.type === 'aavak' ? `₹${Number(r.amount).toFixed(2)}` : '-'}
+                            {r.type === 'aavak' ? `₹${fmtFixed(r.amount)}` : '-'}
                           </td>
                           <td className="p-2.5 text-right font-bold text-red-700">
-                            {r.type === 'javak' ? `₹${Number(r.amount).toFixed(2)}` : '-'}
+                            {r.type === 'javak' ? `₹${fmtFixed(r.amount)}` : '-'}
                           </td>
                         </tr>
                       ))
@@ -1476,8 +1488,8 @@ export const CaAuditModal: React.FC<CaAuditModalProps> = ({
                   <tfoot className="bg-neutral-100 border-t font-black text-black">
                     <tr>
                       <td colSpan={5} className="p-2.5 text-right">રોકડ સિલક સરવાળો:</td>
-                      <td className="p-2.5 text-right text-emerald-700">₹{totalRojmelJama.toFixed(2)}</td>
-                      <td className="p-2.5 text-right text-red-700">₹{totalRojmelUdhar.toFixed(2)}</td>
+                      <td className="p-2.5 text-right text-emerald-700">₹{fmtFixed(totalRojmelJama)}</td>
+                      <td className="p-2.5 text-right text-red-700">₹{fmtFixed(totalRojmelUdhar)}</td>
                     </tr>
                   </tfoot>
                 </table>

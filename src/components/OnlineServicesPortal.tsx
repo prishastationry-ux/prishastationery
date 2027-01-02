@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { OnlineServiceJob, OnlineServiceExpense, StoreSettings } from '../types';
+import { fmtFixed } from '../lib/numberUtils';
 
 interface OnlineServicesPortalProps {
   onNavigateBack: () => void;
@@ -137,8 +138,13 @@ export const OnlineServicesPortal: React.FC<OnlineServicesPortalProps> = ({
   const [newExpenseMode, setNewExpenseMode] = useState<'Cash' | 'UPI' | 'Bank'>('UPI');
   const [newExpenseNotes, setNewExpenseNotes] = useState('');
 
-  // Daily Closing Tab State
+  // Daily Closing Tab State (Supports Daily, Monthly, Yearly/FY and Quick Expense Logger)
   const [closingDate, setClosingDate] = useState(todayStr);
+  const [closingPeriod, setClosingPeriod] = useState<'daily' | 'month' | 'year' | 'all'>('daily');
+  const [quickExpTitle, setQuickExpTitle] = useState('');
+  const [quickExpAmount, setQuickExpAmount] = useState<number | ''>('');
+  const [quickExpCategory, setQuickExpCategory] = useState('ચા-પાણી / નાસ્તો');
+  const [quickExpMode, setQuickExpMode] = useState<'Cash' | 'UPI' | 'Bank'>('Cash');
 
   // In-App Confirm Delete Modal State (Replaces blocked window.confirm)
   const [deleteConfirmState, setDeleteConfirmState] = useState<{
@@ -344,7 +350,7 @@ export const OnlineServicesPortal: React.FC<OnlineServicesPortalProps> = ({
       `📄 *કામ / સેવા:* ${job.serviceName}\n` +
       (job.applicationNo ? `📌 *અરજી / એકનોલેજમેન્ટ નં:* ${job.applicationNo}\n` : '') +
       `━━━━━━━━━━━━━━━━━━━━\n` +
-      `💰 *કુલ સર્વિસ ફી:* ₹${job.amount.toFixed(2)}\n` +
+      `💰 *કુલ સર્વિસ ફી:* ₹${fmtFixed(job.amount)}\n` +
       `💳 *પેમેન્ટ સ્થિતિ:* ${paymentGuj}\n` +
       `📊 *કામ સ્ટેટસ:* ${statusGuj}\n` +
       (job.notes ? `💬 *નોંધ:* ${job.notes}\n` : '') +
@@ -370,13 +376,13 @@ export const OnlineServicesPortal: React.FC<OnlineServicesPortalProps> = ({
       `📅 *તારીખ:* ${closingDate}\n` +
       `━━━━━━━━━━━━━━━━━━━━\n` +
       `📋 *કુલ કરેલા કામ:* ${closingJobs.length} કામ\n` +
-      `💰 *કુલ ઓનલાઇન આવક:* ₹{closingStats.totalRevenue.toFixed(2)}\n` +
-      `  • 💵 કાઉન્ટર કેશ રોકડા: ₹{closingStats.cashRevenue.toFixed(2)}\n` +
-      `  • 📱 UPI / ઓનલાઇન જમા: ₹{closingStats.upiRevenue.toFixed(2)}\n` +
-      `  • ⚠️ ગ્રાહક બાકી રકમ (Dues): ₹{closingStats.unpaidDue.toFixed(2)}\n` +
+      `💰 *કુલ ઓનલાઇન આવક:* ₹${fmtFixed(closingStats.totalRevenue)}\n` +
+      `  • 💵 કાઉન્ટર કેશ રોકડા: ₹${fmtFixed(closingStats.cashRevenue)}\n` +
+      `  • 📱 UPI / ઓનલાઇન જમા: ₹${fmtFixed(closingStats.upiRevenue)}\n` +
+      `  • ⚠️ ગ્રાહક બાકી રકમ (Dues): ₹${fmtFixed(closingStats.unpaidDue)}\n` +
       `━━━━━━━━━━━━━━━━━━━━\n` +
-      `💸 *પોર્ટલ ખર્ચા / જાવક:* ₹{closingStats.totalExpenses.toFixed(2)}\n` +
-      `📈 *ચોખ્ખો દૈનિક નફો (Net Profit):* ₹{closingStats.netProfit.toFixed(2)}\n` +
+      `💸 *પોર્ટલ ખર્ચા / જાવક:* ₹${fmtFixed(closingStats.totalExpenses)}\n` +
+      `📈 *ચોખ્ખો દૈનિક નફો (Net Profit):* ₹${fmtFixed(closingStats.netProfit)}\n` +
       `━━━━━━━━━━━━━━━━━━━━\n` +
       `સંચાલક: ${storeSettings.ownerName || 'ભરત ચૌધરી'} | થરાદ`;
 
@@ -451,14 +457,42 @@ export const OnlineServicesPortal: React.FC<OnlineServicesPortalProps> = ({
     });
   }, [jobs, jobSearch, jobStatusFilter, jobDateFilter, jobCustomDate, todayStr]);
 
-  // Daily Closing calculations for selected date
+  // Multi-Period Closing Calculations (Daily, Monthly, Yearly/FY & All-Time)
+  const parseDDMMYYYY = (dStr: string) => {
+    if (!dStr) return { day: 1, month: 1, year: 2027 };
+    const parts = dStr.split('/');
+    if (parts.length === 3) {
+      return {
+        day: parseInt(parts[0], 10) || 1,
+        month: parseInt(parts[1], 10) || 1,
+        year: parseInt(parts[2], 10) || 2027
+      };
+    }
+    return { day: 1, month: 1, year: 2027 };
+  };
+
+  const parsedClosing = useMemo(() => parseDDMMYYYY(closingDate), [closingDate]);
+
+  const matchesPeriod = (dateStr: string) => {
+    if (closingPeriod === 'all') return true;
+    if (closingPeriod === 'daily') return dateStr === closingDate;
+    const p = parseDDMMYYYY(dateStr);
+    if (closingPeriod === 'month') {
+      return p.month === parsedClosing.month && p.year === parsedClosing.year;
+    }
+    if (closingPeriod === 'year') {
+      return p.year === parsedClosing.year;
+    }
+    return true;
+  };
+
   const closingJobs = useMemo(() => {
-    return jobs.filter(j => j.date === closingDate);
-  }, [jobs, closingDate]);
+    return jobs.filter(j => matchesPeriod(j.date));
+  }, [jobs, closingDate, closingPeriod]);
 
   const closingExpenses = useMemo(() => {
-    return expenses.filter(e => e.date === closingDate);
-  }, [expenses, closingDate]);
+    return expenses.filter(e => matchesPeriod(e.date));
+  }, [expenses, closingDate, closingPeriod]);
 
   const closingStats = useMemo(() => {
     let totalRevenue = 0;
@@ -492,6 +526,69 @@ export const OnlineServicesPortal: React.FC<OnlineServicesPortalProps> = ({
       expensesCount: closingExpenses.length
     };
   }, [closingJobs, closingExpenses]);
+
+  // Overall 3-Period Overview (Today, This Month, This Year)
+  const overviewStats = useMemo(() => {
+    const todayP = parseDDMMYYYY(todayStr);
+
+    let tRev = 0, tExp = 0;
+    let mRev = 0, mExp = 0;
+    let yRev = 0, yExp = 0;
+
+    jobs.forEach(j => {
+      const amt = Number(j.amount) || 0;
+      const p = parseDDMMYYYY(j.date);
+      if (j.date === todayStr) tRev += amt;
+      if (p.month === todayP.month && p.year === todayP.year) mRev += amt;
+      if (p.year === todayP.year) yRev += amt;
+    });
+
+    expenses.forEach(e => {
+      const amt = Number(e.amount) || 0;
+      const p = parseDDMMYYYY(e.date);
+      if (e.date === todayStr) tExp += amt;
+      if (p.month === todayP.month && p.year === todayP.year) mExp += amt;
+      if (p.year === todayP.year) yExp += amt;
+    });
+
+    return {
+      todayNet: tRev - tExp,
+      todayRev: tRev,
+      todayExp: tExp,
+      monthNet: mRev - mExp,
+      monthRev: mRev,
+      monthExp: mExp,
+      yearNet: yRev - yExp,
+      yearRev: yRev,
+      yearExp: yExp,
+      monthName: ['જાન્યુઆરી', 'ફેબ્રુઆરી', 'માર્ચ', 'એપ્રિલ', 'મે', 'જૂન', 'જુલાઈ', 'ઓગસ્ટ', 'સપ્ટેમ્બર', 'ઓક્ટોબર', 'નવેમ્બર', 'ડિસેમ્બર'][todayP.month - 1] || 'મહિનો',
+      yearNum: todayP.year
+    };
+  }, [jobs, expenses, todayStr]);
+
+  const handleQuickAddExpense = (e: React.FormEvent) => {
+    e.preventDefault();
+    const amt = typeof quickExpAmount === 'number' ? quickExpAmount : parseFloat(quickExpAmount as string) || 0;
+    if (!quickExpTitle.trim() || amt <= 0) {
+      showToast('⚠️ કૃપા કરીને ખર્ચનું નામ અને રકમ લખો!');
+      return;
+    }
+
+    const exp: OnlineServiceExpense = {
+      id: `exp_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+      title: quickExpTitle.trim(),
+      amount: amt,
+      category: quickExpCategory,
+      date: closingDate || todayStr,
+      paymentMode: quickExpMode,
+      createdAt: Date.now()
+    };
+
+    onUpdateExpenses(prev => [exp, ...prev]);
+    showToast(`💸 ખર્ચ નોંધાયો: ₹${exp.amount} (${exp.title})`);
+    setQuickExpTitle('');
+    setQuickExpAmount('');
+  };
 
   return (
     <div className="w-full h-full bg-white flex flex-col overflow-hidden">
@@ -747,7 +844,7 @@ export const OnlineServicesPortal: React.FC<OnlineServicesPortalProps> = ({
 
                           <td className="p-2.5 text-right">
                             <span className="font-black text-sm text-neutral-900 font-mono">
-                              ₹{job.amount.toFixed(2)}
+                              ₹{fmtFixed(job.amount)}
                             </span>
                             <div className="text-[10px] text-neutral-500 font-bold">
                               {job.paymentMode}
@@ -899,7 +996,7 @@ export const OnlineServicesPortal: React.FC<OnlineServicesPortalProps> = ({
                           </span>
                         </td>
                         <td className="p-2.5 text-right font-mono font-black text-red-600">
-                          -₹{exp.amount.toFixed(2)}
+                          -₹{fmtFixed(exp.amount)}
                         </td>
                         <td className="p-2.5 text-center font-bold text-neutral-700">{exp.paymentMode}</td>
                         <td className="p-2.5 text-center">
@@ -927,27 +1024,85 @@ export const OnlineServicesPortal: React.FC<OnlineServicesPortalProps> = ({
           </div>
         )}
 
-        {/* TAB 3: DAILY CLOSING */}
+        {/* TAB 3: DAILY, MONTHLY & YEARLY CLOSING + DIRECT DAILY EXPENSES (દુકાન ભાડું, ઘર ભાડું, ચા-પાણી, પેપર) */}
         {activeTab === 'daily_closing' && (
           <div className="flex-1 flex flex-col p-4 overflow-y-auto space-y-4">
             
-            <div className="bg-slate-900 text-white p-3.5 rounded-2xl border border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <Calendar className="w-5 h-5 text-amber-400" />
-                <span className="text-xs font-black">હિસાબ તારીખ:</span>
-                <input
-                  type="text"
-                  placeholder="DD/MM/YYYY"
-                  value={closingDate}
-                  onChange={e => setClosingDate(e.target.value)}
-                  className="bg-neutral-800 border border-neutral-700 text-amber-300 font-mono font-bold text-xs p-1.5 rounded-lg outline-none w-32"
-                />
-                <button
-                  onClick={() => setClosingDate(todayStr)}
-                  className="bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-black px-2 py-1.5 rounded-lg cursor-pointer"
-                >
-                  આજની તારીખ
-                </button>
+            {/* 3-Period High-Level Comparison Banner (Today, This Month, This Year) */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div className="bg-gradient-to-r from-blue-900 to-indigo-900 text-white p-3 rounded-xl shadow-xs border border-blue-800">
+                <span className="text-[11px] font-bold text-blue-200 uppercase">📅 આજનો હિસાબ</span>
+                <div className="flex items-baseline justify-between mt-0.5">
+                  <span className="text-lg font-black text-white">₹{fmtFixed(overviewStats.todayRev, 0)}</span>
+                  <span className={`text-xs font-black px-2 py-0.5 rounded ${overviewStats.todayNet >= 0 ? 'bg-emerald-500/25 text-emerald-300' : 'bg-red-500/25 text-red-300'}`}>
+                    નફો: ₹{fmtFixed(overviewStats.todayNet, 0)}
+                  </span>
+                </div>
+                <span className="text-[10px] text-blue-300 font-bold block mt-0.5">ખર્ચ: ₹{fmtFixed(overviewStats.todayExp, 0)}</span>
+              </div>
+
+              <div className="bg-gradient-to-r from-emerald-900 to-teal-900 text-white p-3 rounded-xl shadow-xs border border-emerald-800">
+                <span className="text-[11px] font-bold text-emerald-200 uppercase">📈 આ મહિનો ({overviewStats.monthName})</span>
+                <div className="flex items-baseline justify-between mt-0.5">
+                  <span className="text-lg font-black text-white">₹{fmtFixed(overviewStats.monthRev, 0)}</span>
+                  <span className={`text-xs font-black px-2 py-0.5 rounded ${overviewStats.monthNet >= 0 ? 'bg-emerald-500/25 text-emerald-300' : 'bg-red-500/25 text-red-300'}`}>
+                    નફો: ₹{fmtFixed(overviewStats.monthNet, 0)}
+                  </span>
+                </div>
+                <span className="text-[10px] text-emerald-300 font-bold block mt-0.5">ખર્ચ: ₹{fmtFixed(overviewStats.monthExp, 0)}</span>
+              </div>
+
+              <div className="bg-gradient-to-r from-purple-900 to-slate-900 text-white p-3 rounded-xl shadow-xs border border-purple-800">
+                <span className="text-[11px] font-bold text-purple-200 uppercase">🏆 વાર્ષિક હિસાબ (વર્ષ {overviewStats.yearNum})</span>
+                <div className="flex items-baseline justify-between mt-0.5">
+                  <span className="text-lg font-black text-white">₹{fmtFixed(overviewStats.yearRev, 0)}</span>
+                  <span className={`text-xs font-black px-2 py-0.5 rounded ${overviewStats.yearNet >= 0 ? 'bg-emerald-500/25 text-emerald-300' : 'bg-red-500/25 text-red-300'}`}>
+                    નફો: ₹{fmtFixed(overviewStats.yearNet, 0)}
+                  </span>
+                </div>
+                <span className="text-[10px] text-purple-300 font-bold block mt-0.5">ખર્ચ: ₹{fmtFixed(overviewStats.yearExp, 0)}</span>
+              </div>
+            </div>
+
+            {/* Filter Control Bar with Daily / Monthly / Yearly Period Switcher */}
+            <div className="bg-slate-900 text-white p-3 rounded-2xl border border-slate-800 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex rounded-xl overflow-hidden border border-slate-700 bg-neutral-800 p-0.5">
+                  {([
+                    { id: 'daily', label: '📅 દૈનિક' },
+                    { id: 'month', label: '📈 માસિક' },
+                    { id: 'year', label: '🏆 વાર્ષિક' },
+                    { id: 'all', label: '🗂️ કુલ' }
+                  ] as const).map(p => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => setClosingPeriod(p.id)}
+                      className={`px-2.5 py-1 text-xs font-black rounded-lg transition-colors cursor-pointer ${
+                        closingPeriod === p.id ? 'bg-amber-400 text-black shadow-xs' : 'text-neutral-300 hover:text-white'
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <Calendar className="w-4 h-4 text-amber-400" />
+                  <input
+                    type="text"
+                    placeholder="DD/MM/YYYY"
+                    value={closingDate}
+                    onChange={e => setClosingDate(e.target.value)}
+                    className="bg-neutral-800 border border-neutral-700 text-amber-300 font-mono font-bold text-xs p-1.5 rounded-lg outline-none w-28 text-center"
+                  />
+                  <button
+                    onClick={() => setClosingDate(todayStr)}
+                    className="bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-black px-2 py-1.5 rounded-lg cursor-pointer"
+                  >
+                    આજ
+                  </button>
+                </div>
               </div>
 
               <div className="flex items-center gap-2">
@@ -961,11 +1116,14 @@ export const OnlineServicesPortal: React.FC<OnlineServicesPortalProps> = ({
               </div>
             </div>
 
+            {/* Live Stats Cards for selected Period */}
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
               <div className="bg-blue-50 border border-blue-200 p-3 rounded-xl">
-                <div className="text-[11px] font-bold text-blue-800">આજની કુલ આવક</div>
+                <div className="text-[11px] font-bold text-blue-800">
+                  {closingPeriod === 'daily' ? 'આજની' : closingPeriod === 'month' ? 'મહિનાની' : closingPeriod === 'year' ? 'વાર્ષિક' : 'કુલ'} આવક
+                </div>
                 <div className="text-lg font-black text-blue-950 font-mono mt-0.5">
-                  ₹{closingStats.totalRevenue.toFixed(2)}
+                  ₹{fmtFixed(closingStats.totalRevenue)}
                 </div>
                 <div className="text-[10px] text-blue-600 font-bold">{closingStats.jobsCount} કામ થયા</div>
               </div>
@@ -973,7 +1131,7 @@ export const OnlineServicesPortal: React.FC<OnlineServicesPortalProps> = ({
               <div className="bg-emerald-50 border border-emerald-200 p-3 rounded-xl">
                 <div className="text-[11px] font-bold text-emerald-800">💵 કાઉન્ટર કેશ રોકડા</div>
                 <div className="text-lg font-black text-emerald-950 font-mono mt-0.5">
-                  ₹{closingStats.cashRevenue.toFixed(2)}
+                  ₹{fmtFixed(closingStats.cashRevenue)}
                 </div>
                 <div className="text-[10px] text-emerald-700 font-bold">ગલ્લામાં રોકડ</div>
               </div>
@@ -981,7 +1139,7 @@ export const OnlineServicesPortal: React.FC<OnlineServicesPortalProps> = ({
               <div className="bg-indigo-50 border border-indigo-200 p-3 rounded-xl">
                 <div className="text-[11px] font-bold text-indigo-800">📱 UPI / ઓનલાઇન</div>
                 <div className="text-lg font-black text-indigo-950 font-mono mt-0.5">
-                  ₹{closingStats.upiRevenue.toFixed(2)}
+                  ₹{fmtFixed(closingStats.upiRevenue)}
                 </div>
                 <div className="text-[10px] text-indigo-700 font-bold">બેંક ખાતામાં જમા</div>
               </div>
@@ -989,15 +1147,15 @@ export const OnlineServicesPortal: React.FC<OnlineServicesPortalProps> = ({
               <div className="bg-amber-50 border border-amber-300 p-3 rounded-xl">
                 <div className="text-[11px] font-bold text-amber-900">⚠️ ગ્રાહક બાકી રકમ</div>
                 <div className="text-lg font-black text-amber-950 font-mono mt-0.5">
-                  ₹{closingStats.unpaidDue.toFixed(2)}
+                  ₹{fmtFixed(closingStats.unpaidDue)}
                 </div>
                 <div className="text-[10px] text-amber-700 font-bold">લેવાના બાકી</div>
               </div>
 
               <div className="bg-red-50 border border-red-200 p-3 rounded-xl">
-                <div className="text-[11px] font-bold text-red-800">💸 પોર્ટલ ખર્ચા</div>
+                <div className="text-[11px] font-bold text-red-800">💸 પોર્ટલ & દુકાન ખર્ચા</div>
                 <div className="text-lg font-black text-red-950 font-mono mt-0.5">
-                  ₹{closingStats.totalExpenses.toFixed(2)}
+                  ₹{fmtFixed(closingStats.totalExpenses)}
                 </div>
                 <div className="text-[10px] text-red-600 font-bold">{closingStats.expensesCount} ખર્ચા નોંધાયા</div>
               </div>
@@ -1007,11 +1165,135 @@ export const OnlineServicesPortal: React.FC<OnlineServicesPortalProps> = ({
                   ? 'bg-emerald-100 border-emerald-400 text-emerald-950'
                   : 'bg-red-100 border-red-400 text-red-950'
               }`}>
-                <div className="text-[11px] font-bold">📈 ચોખ્ખો દૈનિક નફો</div>
+                <div className="text-[11px] font-bold">
+                  📈 ચોખ્ખો {closingPeriod === 'daily' ? 'દૈનિક' : closingPeriod === 'month' ? 'માસિક' : closingPeriod === 'year' ? 'વાર્ષિક' : 'કુલ'} નફો
+                </div>
                 <div className="text-lg font-black font-mono mt-0.5">
-                  ₹{closingStats.netProfit.toFixed(2)}
+                  ₹{fmtFixed(closingStats.netProfit)}
                 </div>
                 <div className="text-[10px] font-bold">આવક - ખર્ચ</div>
+              </div>
+            </div>
+
+            {/* DIRECT EMBEDDED EXPENSE MANAGER (દુકાન ભાડું, ઘર ભાડું, ચા-પાણી, પેપર, વગેરે) */}
+            <div className="bg-white p-3.5 rounded-2xl border-2 border-red-200 shadow-xs space-y-3">
+              <div className="flex items-center justify-between border-b pb-2">
+                <div className="flex items-center gap-1.5">
+                  <DollarSign className="w-4 h-4 text-red-600" />
+                  <h3 className="text-xs sm:text-sm font-black text-neutral-900">
+                    💸 રોજના ખર્ચા નોંધો (દુકાન ભાડું, ઘર ભાડું, ચા-પાણી, પેપર, લાઈટ બિલ)
+                  </h3>
+                </div>
+                <span className="text-[11px] font-black text-red-700 bg-red-50 border border-red-200 px-2 py-0.5 rounded-lg">
+                  કુલ ખર્ચ: ₹{fmtFixed(closingStats.totalExpenses)}
+                </span>
+              </div>
+
+              {/* Quick Preset Buttons for 1-Click Common Expenses */}
+              <div className="space-y-1">
+                <span className="text-[10.5px] font-bold text-neutral-500">ઝડપી ખર્ચ શોર્ટકટ:</span>
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { title: 'ચા-પાણી / નાસ્તો', cat: 'ચા-પાણી', defAmt: 30 },
+                    { title: 'ઝેરોક્ષ / પ્રિન્ટિંગ પેપર', cat: 'પેપર', defAmt: 250 },
+                    { title: 'દુકાન ભાડું', cat: 'દુકાન ભાડું', defAmt: '' },
+                    { title: 'ઘર ભાડું', cat: 'ઘર ભાડું', defAmt: '' },
+                    { title: 'લાઈટ બિલ', cat: 'લાઈટ બિલ', defAmt: '' },
+                    { title: 'ઇન્ટરનેટ / પોર્ટલ રિચાર્જ', cat: 'CSC વોલેટ', defAmt: 499 },
+                    { title: 'પેટ્રોલ / મુસાફરી', cat: 'મુસાફરી', defAmt: 100 },
+                    { title: 'અન્ય સ્ટેશનરી ખર્ચ', cat: 'અન્ય', defAmt: '' }
+                  ].map(preset => (
+                    <button
+                      key={preset.title}
+                      type="button"
+                      onClick={() => {
+                        setQuickExpTitle(preset.title);
+                        setQuickExpCategory(preset.cat);
+                        if (typeof preset.defAmt === 'number') setQuickExpAmount(preset.defAmt);
+                      }}
+                      className="text-[11px] font-bold px-2.5 py-1 rounded-lg border border-neutral-300 bg-neutral-50 hover:bg-red-50 hover:border-red-300 hover:text-red-800 transition-colors cursor-pointer"
+                    >
+                      {preset.title}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Inline Quick Add Expense Form */}
+              <form onSubmit={handleQuickAddExpense} className="bg-red-50/60 p-2.5 rounded-xl border border-red-200 flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  placeholder="ખર્ચનું નામ (દા.ત. ચા-પાણી / દુકાન ભાડું / પેપર રીમ)"
+                  value={quickExpTitle}
+                  onChange={e => setQuickExpTitle(e.target.value)}
+                  className="flex-1 min-w-[180px] text-xs font-bold p-2 bg-white border border-red-300 rounded-lg outline-none focus:border-red-600"
+                />
+                <input
+                  type="number"
+                  min="1"
+                  step="any"
+                  placeholder="રકમ ₹"
+                  value={quickExpAmount}
+                  onChange={e => setQuickExpAmount(e.target.value === '' ? '' : parseFloat(e.target.value) || 0)}
+                  className="w-24 text-xs font-black p-2 bg-white border border-red-300 rounded-lg outline-none text-right"
+                />
+                <select
+                  value={quickExpMode}
+                  onChange={e => setQuickExpMode(e.target.value as any)}
+                  className="text-xs font-bold p-2 bg-white border border-red-300 rounded-lg outline-none"
+                >
+                  <option value="Cash">💵 રોકડા (Cash)</option>
+                  <option value="UPI">📱 UPI</option>
+                  <option value="Bank">🏦 બેંક (Bank)</option>
+                </select>
+                <button
+                  type="submit"
+                  className="bg-red-700 hover:bg-red-800 text-white font-black text-xs px-3.5 py-2 rounded-lg cursor-pointer transition-colors shadow-2xs"
+                >
+                  + ખર્ચ ઉમેરો
+                </button>
+              </form>
+
+              {/* List of expenses for this period */}
+              <div className="space-y-1">
+                <span className="text-[11px] font-bold text-neutral-500">
+                  નોંધાયેલ ખર્ચાની યાદી ({closingExpenses.length}):
+                </span>
+                {closingExpenses.length === 0 ? (
+                  <p className="text-xs text-neutral-400 font-bold py-2 text-center bg-neutral-50 rounded-lg border border-dashed border-neutral-200">
+                    આ સમયગાળામાં હજુ કોઈ ખર્ચ નોંધાયેલ નથી. ઉપરથી સીધો ઉમેરી શકો છો.
+                  </p>
+                ) : (
+                  <div className="max-h-48 overflow-y-auto divide-y divide-neutral-100 border border-neutral-200 rounded-xl bg-neutral-50">
+                    {closingExpenses.map(exp => (
+                      <div key={exp.id} className="p-2 flex items-center justify-between text-xs hover:bg-white transition-colors">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="text-red-600 font-black">💸</span>
+                          <div className="min-w-0">
+                            <span className="font-bold text-neutral-900 truncate block">{exp.title}</span>
+                            <span className="text-[10px] text-neutral-500 font-bold">
+                              {exp.date} • {exp.category} • {exp.paymentMode}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="font-black text-red-700 font-mono">₹{fmtFixed(exp.amount)}</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onUpdateExpenses(prev => prev.filter(e => e.id !== exp.id));
+                              showToast(`🗑️ ખર્ચ કાઢી નાખ્યો: ${exp.title}`);
+                            }}
+                            className="text-neutral-400 hover:text-red-600 p-1 cursor-pointer"
+                            title="ખર્ચ કાઢી નાખો"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
 

@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import QRCode from 'qrcode';
+import { fmtFixed } from '../lib/numberUtils';
 import {
   X,
   ShoppingCart,
@@ -589,7 +590,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
               <div className="bg-neutral-50 p-3.5 rounded-xl border border-neutral-200 space-y-2">
                 <div className="flex items-center justify-between text-xs font-bold text-neutral-600">
                   <span>સામાન કુલ (Cart Subtotal):</span>
-                  <span className="font-black text-neutral-900">₹{cartTotal.toFixed(2)}</span>
+                  <span className="font-black text-neutral-900">₹{fmtFixed(cartTotal)}</span>
                 </div>
 
                 {/* Delivery Charge */}
@@ -614,7 +615,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                     {isFreeDelivery ? (
                       <span className="text-emerald-700 font-black">મફત (Free)</span>
                     ) : (
-                      <span className="text-blue-900 font-black">+₹{deliveryCharge.toFixed(2)}</span>
+                      <span className="text-blue-900 font-black">+₹{fmtFixed(deliveryCharge)}</span>
                     )}
                   </div>
                 ) : (
@@ -631,7 +632,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                       <Banknote className="w-3.5 h-3.5 text-indigo-600" />
                       <span>પ્લેટફોર્મ સર્વિસ ફી (Platform Fee):</span>
                     </span>
-                    <span className="text-indigo-900 font-black">+₹{platformFee.toFixed(2)}</span>
+                    <span className="text-indigo-900 font-black">+₹{fmtFixed(platformFee)}</span>
                   </div>
                 )}
 
@@ -642,7 +643,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                       <Package className="w-3.5 h-3.5 text-emerald-600" />
                       <span>સુરક્ષિત પેકિંગ ચાર્જ (Packing):</span>
                     </span>
-                    <span className="text-emerald-900 font-black">+₹{packingCharge.toFixed(2)}</span>
+                    <span className="text-emerald-900 font-black">+₹{fmtFixed(packingCharge)}</span>
                   </div>
                 )}
 
@@ -653,7 +654,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                       <Tag className="w-3.5 h-3.5 text-purple-600" />
                       <span>{storeSettings.otherFeeLabel || 'અન્ય ચાર્જ'}:</span>
                     </span>
-                    <span className="text-purple-900 font-black">+₹{otherFee.toFixed(2)}</span>
+                    <span className="text-purple-900 font-black">+₹{fmtFixed(otherFee)}</span>
                   </div>
                 )}
 
@@ -661,7 +662,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                 {discountAmount > 0 && (
                   <div className="flex items-center justify-between text-xs font-bold text-red-600">
                     <span>ડિસ્કાઉન્ટ ({appliedPromo?.code}):</span>
-                    <span className="font-black">-₹{discountAmount.toFixed(2)}</span>
+                    <span className="font-black">-₹{fmtFixed(discountAmount)}</span>
                   </div>
                 )}
 

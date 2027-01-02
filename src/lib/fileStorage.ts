@@ -37,20 +37,22 @@ export interface StorageProgress {
 
 // Format file size nicely with KB, MB, GB support
 export function formatFileSize(bytes: number): string {
-  if (!bytes || bytes <= 0) return '0 B';
-  if (bytes < 1024) return bytes + ' B';
-  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
-  if (bytes < 1024 * 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
-  return (bytes / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+  const safeBytes = Number.isFinite(Number(bytes)) ? Number(bytes) : 0;
+  if (safeBytes <= 0) return '0 B';
+  if (safeBytes < 1024) return safeBytes + ' B';
+  if (safeBytes < 1024 * 1024) return (safeBytes / 1024).toFixed(1) + ' KB';
+  if (safeBytes < 1024 * 1024 * 1024) return (safeBytes / (1024 * 1024)).toFixed(1) + ' MB';
+  return (safeBytes / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
 }
 
 // Format speed nicely with KB/s or MB/s support
 export function formatSpeed(bytesPerSec: number): string {
-  if (!bytesPerSec || bytesPerSec <= 0) return '0 KB/s';
-  if (bytesPerSec < 1024 * 1024) {
-    return (bytesPerSec / 1024).toFixed(1) + ' KB/s';
+  const safeSpeed = Number.isFinite(Number(bytesPerSec)) ? Number(bytesPerSec) : 0;
+  if (safeSpeed <= 0) return '0 KB/s';
+  if (safeSpeed < 1024 * 1024) {
+    return (safeSpeed / 1024).toFixed(1) + ' KB/s';
   }
-  return (bytesPerSec / (1024 * 1024)).toFixed(2) + ' MB/s';
+  return (safeSpeed / (1024 * 1024)).toFixed(2) + ' MB/s';
 }
 
 function openDB(): Promise<IDBDatabase> {

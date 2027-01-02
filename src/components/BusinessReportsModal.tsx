@@ -11,6 +11,7 @@ import {
   ShoppingBag
 } from 'lucide-react';
 import { OrderRecord, ProductItem, StoreSettings } from '../types';
+import { fmtFixed, safeNum } from '../lib/numberUtils';
 
 interface BusinessReportsModalProps {
   isOpen: boolean;
@@ -237,16 +238,23 @@ export const BusinessReportsModal: React.FC<BusinessReportsModalProps> = ({
             const qty = Number(it.qty) || 0;
             const rate = Number(it.price) || 0;
             const prod = findProduct(it.productId, it.name);
-            const unitCost = prod && Number(prod.costPrice) > 0 ? Number(prod.costPrice) : 0;
+            const isLoose = Boolean(it.isLoose || (it.name && String(it.name).includes('(છૂટક)')));
+            const boxPacking = prod?.boxPackingQty || 10;
+            const unitCost = prod && Number(prod.costPrice) > 0
+              ? (isLoose
+                  ? (typeof prod.looseCostPrice === 'number' && prod.looseCostPrice > 0 ? prod.looseCostPrice : Number(prod.costPrice) / boxPacking)
+                  : Number(prod.costPrice))
+              : 0;
             costTotal += unitCost * qty;
             qtyTotal += qty;
             return `${it.name || 'Item'} × ${qty} (₹${rate})`;
           })
           .join(', ');
         const total = Number(o.total) || 0;
-        const profit = o.profit !== undefined && !isNaN(Number(o.profit)) && costTotal === 0
+        const discountAmt = Number(o.discount) || 0;
+        const profit = o.profit !== undefined && !isNaN(Number(o.profit))
           ? Number(o.profit)
-          : total - costTotal;
+          : total - costTotal - discountAmt;
         return {
           id: o.id,
           invoiceNo: o.invoiceNo || o.id,
@@ -318,9 +326,18 @@ export const BusinessReportsModal: React.FC<BusinessReportsModalProps> = ({
       (o.items || []).forEach(it => {
         if (!it) return;
         const prod = findProduct(it.productId, it.name);
-        const key = prod?.id || `custom:${(it.name || 'Item').trim().toLowerCase()}`;
+        const isLoose = Boolean(it.isLoose || (it.name && String(it.name).includes('(છૂટક)')));
+        const key = prod?.id
+          ? (isLoose ? `${prod.id}__loose` : prod.id)
+          : `custom:${(it.name || 'Item').trim().toLowerCase()}`;
         const qty = Number(it.qty) || 0;
         const rate = Number(it.price) || 0;
+        const boxPacking = prod?.boxPackingQty || 10;
+        const effectiveCost = prod && Number(prod.costPrice) > 0
+          ? (isLoose
+              ? (typeof prod.looseCostPrice === 'number' && prod.looseCostPrice > 0 ? prod.looseCostPrice : Number(prod.costPrice) / boxPacking)
+              : Number(prod.costPrice))
+          : 0;
 
         if (!map.has(key)) {
           map.set(key, {
@@ -330,7 +347,7 @@ export const BusinessReportsModal: React.FC<BusinessReportsModalProps> = ({
             unit: it.unit || prod?.unit || 'નંગ',
             isService: false,
             currentStock: 0,
-            costPrice: prod ? Number(prod.costPrice) || 0 : 0,
+            costPrice: effectiveCost,
             salePrice: rate,
             soldQty: 0,
             soldRevenue: 0,
@@ -434,9 +451,9 @@ export const BusinessReportsModal: React.FC<BusinessReportsModalProps> = ({
       'કુલ નંગ': r.qtyTotal,
       'પેમેન્ટ મોડ': r.paymentMode,
       'સ્ટેટસ': r.paymentStatus,
-      'વેચાણ રકમ (₹)': Number(r.total.toFixed(2)),
-      'ખરીદ કિંમત (₹)': Number(r.costTotal.toFixed(2)),
-      'અંદાજિત નફો (₹)': Number(r.profit.toFixed(2))
+      'વેચાણ રકમ (₹)': Number(fmtFixed(r.total, 2)),
+      'ખરીદ કિંમત (₹)': Number(fmtFixed(r.costTotal, 2)),
+      'અંદાજિત નફો (₹)': Number(fmtFixed(r.profit, 2))
     }));
 
   const buildProductsSheet = () =>
@@ -447,11 +464,11 @@ export const BusinessReportsModal: React.FC<BusinessReportsModalProps> = ({
       'એકમ': r.unit,
       'કેટલી વેચાઈ (Qty)': r.soldQty,
       'હાલનો સ્ટોક': r.isService ? 'સેવા' : r.currentStock,
-      'ખરીદ ભાવ / કેટલામાં આવી (₹)': r.costPrice,
-      'વેચાણ ભાવ / કેટલામાં વેચી (₹)': Number(r.avgSoldRate.toFixed(2)),
-      'નફો / નંગ (₹)': r.costPrice > 0 ? Number(r.marginPerUnit.toFixed(2)) : 0,
-      'કુલ વેચાણ રકમ (₹)': Number(r.soldRevenue.toFixed(2)),
-      'કુલ નફો (₹)': Number(r.profit.toFixed(2)),
+      'ખરીદ ભાવ / કેટલામાં આવી (₹)': safeNum(r.costPrice),
+      'વેચાણ ભાવ / કેટલામાં વેચી (₹)': Number(fmtFixed(r.avgSoldRate, 2)),
+      'નફો / નંગ (₹)': safeNum(r.costPrice) > 0 ? Number(fmtFixed(r.marginPerUnit, 2)) : 0,
+      'કુલ વેચાણ રકમ (₹)': Number(fmtFixed(r.soldRevenue, 2)),
+      'કુલ નફો (₹)': Number(fmtFixed(r.profit, 2)),
       'સ્થિતિ': r.status === 'service' ? 'સેવા' : r.status === 'out' ? 'ખલાસ (લાવો)' : r.status === 'low' ? 'ઓછો સ્ટોક' : 'હાજર'
     }));
 
@@ -465,11 +482,11 @@ export const BusinessReportsModal: React.FC<BusinessReportsModalProps> = ({
         'હાલનો સ્ટોક': r.isService ? 'સેવા' : r.currentStock
       };
       if (showCostOnPrint) {
-        base['ખરીદ ભાવ (આવી ₹)'] = r.costPrice;
+        base['ખરીદ ભાવ (આવી ₹)'] = safeNum(r.costPrice);
       }
-      base['વેચાણ ભાવ (વેચી ₹)'] = Number(r.avgSoldRate.toFixed(2));
+      base['વેચાણ ભાવ (વેચી ₹)'] = Number(fmtFixed(r.avgSoldRate, 2));
       if (showCostOnPrint) {
-        base['નફો / નંગ (₹)'] = r.costPrice > 0 ? Number(r.marginPerUnit.toFixed(2)) : '';
+        base['નફો / નંગ (₹)'] = safeNum(r.costPrice) > 0 ? Number(fmtFixed(r.marginPerUnit, 2)) : '';
       }
       if (showBlankMarketCols) {
         base['લાવવાના નંગ'] = '';
@@ -580,7 +597,7 @@ export const BusinessReportsModal: React.FC<BusinessReportsModalProps> = ({
           </div>
           <div className="bg-white rounded-xl p-2 border">
             <span className="text-[10px] font-bold text-neutral-500 block">કુલ વેચાણ</span>
-            <span className="text-sm sm:text-base font-black text-emerald-700">₹{totalSalesAmount.toFixed(0)}</span>
+            <span className="text-sm sm:text-base font-black text-emerald-700">₹{fmtFixed(totalSalesAmount, 0)}</span>
           </div>
           <div className="bg-white rounded-xl p-2 border">
             <span className="text-[10px] font-bold text-neutral-500 block">વેચાયેલ નંગ</span>
@@ -588,7 +605,7 @@ export const BusinessReportsModal: React.FC<BusinessReportsModalProps> = ({
           </div>
           <div className="bg-white rounded-xl p-2 border">
             <span className="text-[10px] font-bold text-neutral-500 block">અંદાજિત નફો</span>
-            <span className="text-sm sm:text-base font-black text-indigo-700">₹{totalSalesProfit.toFixed(0)}</span>
+            <span className="text-sm sm:text-base font-black text-indigo-700">₹{fmtFixed(totalSalesProfit, 0)}</span>
           </div>
           <div className="bg-white rounded-xl p-2 border col-span-2 sm:col-span-1">
             <span className="text-[10px] font-bold text-neutral-500 block">હાજર સ્ટોક ({products.length})</span>
@@ -805,7 +822,7 @@ export const BusinessReportsModal: React.FC<BusinessReportsModalProps> = ({
             <div className="text-right text-[11px] font-bold text-neutral-700">
               <div>તારીખ: {now.toLocaleDateString('en-GB')}</div>
               <div>
-                કુલ વસ્તુઓ: {activeTab === 'sales' ? salesRows.length : productReportRows.length} | કુલ સ્ટોક મૂલ્ય: ₹{totalStockCostValue.toFixed(0)}
+                કુલ વસ્તુઓ: {activeTab === 'sales' ? salesRows.length : productReportRows.length} | કુલ સ્ટોક મૂલ્ય: ₹{fmtFixed(totalStockCostValue, 0)}
               </div>
             </div>
           </div>
@@ -849,10 +866,10 @@ export const BusinessReportsModal: React.FC<BusinessReportsModalProps> = ({
                           {r.paymentMode} ({r.orderType})
                         </td>
                         <td className="p-1.5 border border-neutral-300 text-right font-black whitespace-nowrap">
-                          ₹{r.total.toFixed(2)}
+                          ₹{fmtFixed(r.total)}
                         </td>
                         <td className="p-1.5 border border-neutral-300 text-right font-bold text-emerald-800 whitespace-nowrap">
-                          ₹{r.profit.toFixed(2)}
+                          ₹{fmtFixed(r.profit)}
                         </td>
                       </tr>
                     ))
@@ -865,10 +882,10 @@ export const BusinessReportsModal: React.FC<BusinessReportsModalProps> = ({
                         કુલ સરવાળો ({salesRows.length} બિલ):
                       </td>
                       <td className="p-2 border border-neutral-400 text-right">
-                        ₹{totalSalesAmount.toFixed(2)}
+                        ₹{fmtFixed(totalSalesAmount)}
                       </td>
                       <td className="p-2 border border-neutral-400 text-right text-emerald-800">
-                        ₹{totalSalesProfit.toFixed(2)}
+                        ₹{fmtFixed(totalSalesProfit)}
                       </td>
                     </tr>
                   </tfoot>
@@ -915,16 +932,16 @@ export const BusinessReportsModal: React.FC<BusinessReportsModalProps> = ({
                           {r.isService ? 'સેવા' : `${r.currentStock} ${r.unit}`}
                         </td>
                         <td className="p-1.5 border border-neutral-300 text-right font-mono">
-                          ₹{r.costPrice.toFixed(2)}
+                          ₹{fmtFixed(r.costPrice)}
                         </td>
                         <td className="p-1.5 border border-neutral-300 text-right font-mono">
-                          ₹{r.avgSoldRate.toFixed(2)}
+                          ₹{fmtFixed(r.avgSoldRate)}
                         </td>
                         <td className="p-1.5 border border-neutral-300 text-right font-black">
-                          ₹{r.soldRevenue.toFixed(2)}
+                          ₹{fmtFixed(r.soldRevenue)}
                         </td>
                         <td className="p-1.5 border border-neutral-300 text-right font-bold text-emerald-800">
-                          ₹{r.profit.toFixed(2)}
+                          ₹{fmtFixed(r.profit)}
                         </td>
                         <td className="p-1.5 border border-neutral-300 text-center font-black whitespace-nowrap">
                           {r.status === 'service'
@@ -994,15 +1011,15 @@ export const BusinessReportsModal: React.FC<BusinessReportsModalProps> = ({
                         </td>
                         {showCostOnPrint && (
                           <td className="p-1.5 border border-black text-right font-mono font-bold">
-                            ₹{r.costPrice.toFixed(0)}
+                            ₹{fmtFixed(r.costPrice, 0)}
                           </td>
                         )}
                         <td className="p-1.5 border border-black text-right font-mono font-bold">
-                          ₹{r.avgSoldRate.toFixed(0)}
+                          ₹{fmtFixed(r.avgSoldRate, 0)}
                         </td>
                         {showCostOnPrint && (
                           <td className="p-1.5 border border-black text-right font-mono">
-                            {r.costPrice > 0 ? `₹${r.marginPerUnit.toFixed(0)}` : '-'}
+                            {safeNum(r.costPrice) > 0 ? `₹${fmtFixed(r.marginPerUnit, 0)}` : '-'}
                           </td>
                         )}
                         {showBlankMarketCols && (

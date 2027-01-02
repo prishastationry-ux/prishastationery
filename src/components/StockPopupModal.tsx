@@ -8,6 +8,7 @@ import {
   isOnlineOrder,
   StockAuditEntry
 } from '../lib/stockLedger';
+import { fmtFixed } from '../lib/numberUtils';
 
 interface StockPopupModalProps {
   isOpen: boolean;
@@ -182,7 +183,7 @@ export const StockPopupModal: React.FC<StockPopupModalProps> = ({
           </div>
           <div className="bg-white p-2 rounded-xl shadow-2xs border">
             <span className="text-[10px] text-neutral-500 font-bold block">કુલ ખરીદ મૂલ્ય</span>
-            <span className="text-sm sm:text-base font-black text-rose-600">₹{totalCostValue.toFixed(0)}</span>
+            <span className="text-sm sm:text-base font-black text-rose-600">₹{fmtFixed(totalCostValue, 0)}</span>
           </div>
           <div className="bg-white p-2 rounded-xl shadow-2xs border">
             <span className="text-[10px] text-neutral-500 font-bold block">ઓનલાઇન બિલ</span>
@@ -355,11 +356,11 @@ export const StockPopupModal: React.FC<StockPopupModalProps> = ({
                           </td>
 
                           <td className="p-3 text-center font-mono text-rose-600 font-bold">
-                            ₹{cost.toFixed(0)}
+                            ₹{fmtFixed(cost, 0)}
                           </td>
 
                           <td className="p-3 text-center font-mono text-emerald-700 font-bold">
-                            ₹{price.toFixed(0)}
+                            ₹{fmtFixed(price, 0)}
                           </td>
 
                           <td className="p-3 text-center">
@@ -404,7 +405,7 @@ export const StockPopupModal: React.FC<StockPopupModalProps> = ({
                           </td>
 
                           <td className="p-3 text-right font-mono font-black text-neutral-900">
-                            ₹{itemValue.toFixed(0)}
+                            ₹{fmtFixed(itemValue, 0)}
                           </td>
                         </tr>
                       );

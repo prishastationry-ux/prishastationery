@@ -13,7 +13,7 @@ export function buildUpiPaymentUri(
 ): string {
   const cleanUpi = (upiId || '8140430395@apl').trim();
   const cleanPayee = (payeeName || 'PRISHA STATIONERY').trim();
-  const cleanAmount = Number(amount || 0).toFixed(2);
+  const cleanAmount = (Number.isFinite(Number(amount)) ? Number(amount) : 0).toFixed(2);
   const cleanNote = `Bill-${(invoiceNo || 'INV').replace(/[^a-zA-Z0-9_-]/g, '')}`.slice(0, 30);
   
   // Keep @ unencoded in the pa parameter as required by NPCI standard specification

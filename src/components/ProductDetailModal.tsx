@@ -14,6 +14,7 @@ import {
   Send
 } from 'lucide-react';
 import { ProductItem, StoreSettings } from '../types';
+import { fmtFixed, safeNum } from '../lib/numberUtils';
 
 interface ProductReview {
   id: string;
@@ -286,7 +287,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
     setActiveImageIndex(prev => (prev < allImages.length - 1 ? prev + 1 : 0));
   };
 
-  const avgRating = reviews.length > 0 ? (reviews.reduce((acc, r) => acc + r.rating, 0) / reviews.length).toFixed(1) : '5.0';
+  const avgRating = reviews.length > 0 ? fmtFixed(reviews.reduce((acc, r) => acc + safeNum(r.rating, 5), 0) / reviews.length, 1, 5) : '5.0';
 
   const handleAddReview = (e: React.FormEvent) => {
     e.preventDefault();

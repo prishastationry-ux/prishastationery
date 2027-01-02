@@ -98,6 +98,7 @@ import { getItemReviewStats } from './utils/reviewHelper';
 import { RojmelEntry, KhataAccount, KhataTransaction } from './types';
 import { useFirebaseSync, isQuotaExhausted, handleQuotaError, getDeletedIds, saveDeletedIds, removeDeletedId, executeBatchedFirestoreWrites, forceCloudSyncAll, clearAllDeletedIds, safeLocalStorageSet, mergeProductsByTimestamp } from './hooks/useFirebaseSync';
 import { idbSet } from './lib/idbStore';
+import { fmtFixed, safeNum } from './lib/numberUtils';
 import { recordStockChanges } from './lib/stockLedger';
 import {
   deleteFileFromCloudStorage,
@@ -327,9 +328,7 @@ export default function App() {
   const [showBusinessReportsModal, setShowBusinessReportsModal] = useState<boolean>(false);
   const [businessReportsInitialTab, setBusinessReportsInitialTab] = useState<ReportTab>('sales');
   const [selectedStatsYear, setSelectedStatsYear] = useState<string>(() => {
-    const d = new Date();
-    const fyStart = d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1;
-    return `fy:${fyStart}`;
+    return `cal:${new Date().getFullYear()}`;
   });
 
   // Bill Settings & Customization Modal State
@@ -744,18 +743,54 @@ export default function App() {
   const getFYStartYear = (d: Date) => (d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1);
   const formatFYLabel = (fyStart: number) => `FY ${fyStart}-${String(fyStart + 1).slice(-2)}`;
   const currentFYStart = getFYStartYear(now);
-  const getStartOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-  const getStartOfWeek = (d: Date) => { const x = new Date(d); x.setDate(x.getDate() - x.getDay()); return getStartOfDay(x); };
-  const getStartOfMonth = (d: Date) => new Date(d.getFullYear(), d.getMonth(), 1).getTime();
+
+  const startOfDayTs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+
+  // Week & Month time boundaries
+  const dWeek = new Date(now);
+  dWeek.setDate(dWeek.getDate() - dWeek.getDay());
+  const startOfWeekTs = new Date(dWeek.getFullYear(), dWeek.getMonth(), dWeek.getDate()).getTime();
+  const startOfMonthTs = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+  // Month-clamped week start: Ensures 'This Week' never exceeds 'This Month' when a new month begins!
+  const startOfMonthWeekTs = Math.max(startOfWeekTs, startOfMonthTs);
+  // Rolling 7 days: Captures full rolling 7-day sales even across month boundaries
+  const startOf7DaysTs = now.getTime() - 7 * 24 * 60 * 60 * 1000;
+
+  // Previous month range (for instant comparison e.g. December vs January)
+  const startOfLastMonthTs = new Date(now.getFullYear(), now.getMonth() - 1, 1).getTime();
+  const endOfLastMonthTs = startOfMonthTs;
+
+  const gujaratiMonths = ['જાન્યુઆરી', 'ફેબ્રુઆરી', 'માર્ચ', 'એપ્રિલ', 'મે', 'જૂન', 'જુલાઈ', 'ઓગસ્ટ', 'સપ્ટેમ્બર', 'ઓક્ટોબર', 'નવેમ્બર', 'ડિસેમ્બર'];
+  const currentMonthName = gujaratiMonths[now.getMonth()];
+  const lastMonthName = gujaratiMonths[(now.getMonth() + 11) % 12];
 
   const productByIdMap = new Map<string, ProductItem>();
   const productByNameMap = new Map<string, ProductItem>();
-  (currentPosItems || []).forEach(p => {
+  const productCodeMap = new Map<string, string>();
+  (currentPosItems || []).forEach((p, idx) => {
     if (!p) return;
     if (p.id) productByIdMap.set(p.id, p);
     if (p.nameGu) productByNameMap.set(p.nameGu.trim().toLowerCase(), p);
     if (p.nameEn) productByNameMap.set(p.nameEn.trim().toLowerCase(), p);
+    const code = p.itemCode?.trim() || (p.itemCodeNum ? String(p.itemCodeNum).padStart(3, '0') : (p.orderIdx ? String(p.orderIdx).padStart(3, '0') : String(idx + 1).padStart(3, '0')));
+    if (p.id) productCodeMap.set(p.id, code);
   });
+
+  const getItemCode = (p: ProductItem, idx = 0): string => {
+    if (!p) return '001';
+    return productCodeMap.get(p.id) || p.itemCode?.trim() || (p.itemCodeNum ? String(p.itemCodeNum).padStart(3, '0') : String(idx + 1).padStart(3, '0'));
+  };
+
+  const getEffectiveCostPrice = (prod: ProductItem, isLoose: boolean): number => {
+    const baseCost = Number(prod.costPrice) || 0;
+    if (baseCost <= 0) return 0;
+    if (!isLoose) return baseCost;
+    if (typeof prod.looseCostPrice === 'number' && prod.looseCostPrice > 0) {
+      return prod.looseCostPrice;
+    }
+    const boxPacking = prod.boxPackingQty || 10;
+    return baseCost / boxPacking;
+  };
 
   const getOrderProfit = (o: OrderRecord): number => {
     if (typeof o.profit === 'number' && !isNaN(o.profit)) {
@@ -767,60 +802,63 @@ export default function App() {
       if (!it) return;
       const qty = Number(it.qty) || 0;
       const salePrice = Number(it.price) || 0;
+      const cleanName = String(it.name || '').replace(/\s*\(છૂટક\)\s*$/, '').trim().toLowerCase();
       const prod =
         (it.productId ? productByIdMap.get(it.productId) : undefined) ||
-        (it.name ? productByNameMap.get(String(it.name).trim().toLowerCase()) : undefined);
+        (it.name ? productByNameMap.get(String(it.name).trim().toLowerCase()) : undefined) ||
+        (cleanName ? productByNameMap.get(cleanName) : undefined);
       if (prod && typeof prod.costPrice === 'number' && !isNaN(prod.costPrice) && prod.costPrice > 0) {
         matchedAnyCost = true;
-        itemsProfit += (salePrice - prod.costPrice) * qty;
+        const isLoose = Boolean(it.isLoose || (it.name && String(it.name).includes('(છૂટક)')));
+        const unitCost = getEffectiveCostPrice(prod, isLoose);
+        itemsProfit += (salePrice - unitCost) * qty;
       }
     });
-    const orderDisc = Number(o.discount) || 0;
-    return matchedAnyCost ? Number((itemsProfit - orderDisc).toFixed(2)) : 0;
+    const orderDisc = safeNum(o.discount);
+    return matchedAnyCost ? Number(fmtFixed(itemsProfit - orderDisc)) : 0;
   };
 
   let calcTodaySales = 0;
-  let calcWeekSales = 0;
-  let calcMonthSales = 0;
-  let calcYearSales = 0;
   let calcTodayProfit = 0;
+  let calcWeekSales = 0;
   let calcWeekProfit = 0;
+  let calc7DaysSales = 0;
+  let calc7DaysProfit = 0;
+  let calcMonthSales = 0;
   let calcMonthProfit = 0;
+  let calcLastMonthSales = 0;
+  let calcLastMonthProfit = 0;
+  let calcYearSales = 0;
   let calcYearProfit = 0;
   let calcSelectedYearBills = 0;
   const availableCalYearsSet = new Set<number>([currentYearNum]);
   const availableFYStartsSet = new Set<number>([currentFYStart]);
 
-  const startOfDayTs = getStartOfDay(now);
-  const startOfWeekTs = getStartOfWeek(now);
-  const startOfMonthTs = getStartOfMonth(now);
-
   (currentOrders || []).forEach(o => {
     if (!o || o.orderStatus === 'cancelled') return;
     let time = 0;
-    if (o.timestamp && !isNaN(Number(o.timestamp))) {
+    if (o.timestamp && !isNaN(Number(o.timestamp)) && Number(o.timestamp) > 1500000000000) {
       time = Number(o.timestamp);
-    } else if (o.id && typeof o.id === 'string' && o.id.startsWith('ord-')) {
+    }
+    if (!time && o.date) {
+      const dateStr = String(o.date).trim();
+      const m = dateStr.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})/);
+      if (m) {
+        const dNum = parseInt(m[1], 10);
+        const mNum = parseInt(m[2], 10) - 1;
+        const yRaw = parseInt(m[3], 10);
+        const yNum = yRaw < 100 ? 2000 + yRaw : yRaw;
+        const dt = new Date(yNum, mNum, dNum);
+        if (!isNaN(dt.getTime())) time = dt.getTime();
+      } else {
+        const dt = new Date(dateStr);
+        if (!isNaN(dt.getTime())) time = dt.getTime();
+      }
+    }
+    if (!time && o.id && typeof o.id === 'string' && o.id.startsWith('ord-')) {
       const parts = o.id.split('-');
       const parsed = parseInt(parts[1], 10);
       if (!isNaN(parsed) && parsed > 1500000000000) time = parsed;
-    }
-    if ((!time || isNaN(time)) && o.date) {
-      const datePart = String(o.date).split(',')[0].trim().split(' ')[0].trim();
-      if (datePart.includes('/')) {
-        const dp = datePart.split('/');
-        if (dp.length === 3) {
-          const dNum = parseInt(dp[0], 10);
-          const mNum = parseInt(dp[1], 10) - 1;
-          const yRaw = parseInt(dp[2], 10);
-          const yNum = yRaw < 100 ? 2000 + yRaw : yRaw;
-          const dt = new Date(yNum, mNum, dNum);
-          if (!isNaN(dt.getTime())) time = dt.getTime();
-        }
-      } else {
-        const dt = new Date(o.date);
-        if (!isNaN(dt.getTime())) time = dt.getTime();
-      }
     }
     if (!time || isNaN(time)) return;
 
@@ -843,13 +881,21 @@ export default function App() {
         calcTodaySales += orderTotal;
         calcTodayProfit += orderProfit;
       }
-      if (time >= startOfWeekTs) {
+      if (time >= startOfMonthWeekTs) {
         calcWeekSales += orderTotal;
         calcWeekProfit += orderProfit;
+      }
+      if (time >= startOf7DaysTs) {
+        calc7DaysSales += orderTotal;
+        calc7DaysProfit += orderProfit;
       }
       if (time >= startOfMonthTs) {
         calcMonthSales += orderTotal;
         calcMonthProfit += orderProfit;
+      }
+      if (time >= startOfLastMonthTs && time < endOfLastMonthTs) {
+        calcLastMonthSales += orderTotal;
+        calcLastMonthProfit += orderProfit;
       }
       if (matchesSelectedPeriod) {
         calcYearSales += orderTotal;
@@ -975,6 +1021,7 @@ export default function App() {
   }[]>([]);
   const [posSelectedProdId, setPosSelectedProdId] = useState<string>('');
   const [posSelectedQty, setPosSelectedQty] = useState<number>(1);
+  const [posSellAsLoose, setPosSellAsLoose] = useState<boolean>(false);
   const [showCustomPosInput, setShowCustomPosInput] = useState<boolean>(false);
   const [showPosPickerModal, setShowPosPickerModal] = useState<boolean>(false);
   const [customPosName, setCustomPosName] = useState<string>('');
@@ -1253,56 +1300,78 @@ export default function App() {
     if (!pendingImportData) return;
     const data = pendingImportData;
 
-    // 1. CLEAR DELETED IDS ONLY FOR THE ACTIVE STORE SO OTHER STORES STAY COMPLETELY ISOLATED
-    localStorage.removeItem(`${currentProductLocalKey}_deleted_ids`);
+    // Preserve deleted IDs during 'merge' so previously deleted items never resurrect; only clear on 'overwrite'
+    const existingDeletedProductIds = mode === 'overwrite' ? new Set<string>() : getDeletedIds(currentProductLocalKey);
+    const existingDeletedOrderIds = mode === 'overwrite' ? new Set<string>() : getDeletedIds(currentOrderLocalKey);
+    if (mode === 'overwrite') {
+      localStorage.removeItem(`${currentProductLocalKey}_deleted_ids`);
+      localStorage.removeItem(`${currentOrderLocalKey}_deleted_ids`);
+    }
 
-    // 2. Extract products from any format
-    const backupProducts = 
+    // Extract products from any format
+    const backupProducts =
       (Array.isArray(data) ? data : null) ||
-      data.products || 
-      data.prisha_products_v4 || 
-      data.prisha_gst_products_v1 || 
+      data.products ||
+      data.prisha_products_v4 ||
+      data.prisha_gst_products_v1 ||
       data.mishwa_v1_products ||
       data.mishwa_v1_gst_products ||
-      data.prof_products || 
-      data.prof_gst_products || 
-      data.items || 
+      data.prof_products ||
+      data.prof_gst_products ||
+      data.items ||
       [];
 
     let finalProducts: ProductItem[] = currentPosItems;
 
     if (Array.isArray(backupProducts) && backupProducts.length > 0) {
-      const itemsWithTs = backupProducts.map(item => ({
-        ...item,
-        updatedAt: Date.now()
-      }));
-
       if (mode === 'overwrite') {
-        finalProducts = itemsWithTs;
+        finalProducts = backupProducts.map((item: ProductItem) => ({
+          ...item,
+          updatedAt: Date.now()
+        }));
       } else {
+        // SAFE MERGE: Live stock & prices take priority whenever existing item is newer or backup has no newer updatedAt!
         const importMap = new Map<string, ProductItem>();
-        itemsWithTs.forEach((it: ProductItem) => {
+        backupProducts.forEach((it: ProductItem) => {
           if (it && it.id) importMap.set(it.id, it);
         });
         const mergedExisting = currentPosItems.map(existing => {
           const imp = importMap.get(existing.id);
           if (!imp) return existing;
-          const bestImg = isValidImageStr(imp.imageUrl)
-            ? imp.imageUrl
-            : (isValidImageStr(existing.imageUrl) ? existing.imageUrl : '');
-          const bestGallery = (Array.isArray(imp.galleryImages) && imp.galleryImages.some(isValidImageStr))
-            ? imp.galleryImages
-            : existing.galleryImages;
+          const existingTs = safeNum(existing.updatedAt, 0);
+          const impTs = safeNum(imp.updatedAt, 0);
+          const bestImg = isValidImageStr(existing.imageUrl)
+            ? existing.imageUrl
+            : (isValidImageStr(imp.imageUrl) ? imp.imageUrl : '');
+          const bestGallery = (Array.isArray(existing.galleryImages) && existing.galleryImages.some(isValidImageStr))
+            ? existing.galleryImages
+            : ((Array.isArray(imp.galleryImages) && imp.galleryImages.some(isValidImageStr)) ? imp.galleryImages : undefined);
+
+          if (impTs > existingTs) {
+            return {
+              ...existing,
+              ...imp,
+              imageUrl: bestImg,
+              ...(bestGallery ? { galleryImages: bestGallery } : {}),
+              updatedAt: impTs
+            };
+          }
+          // Live record is newer or same age: NEVER overwrite live stock or prices with older backup!
           return {
-            ...existing,
             ...imp,
+            ...existing,
             imageUrl: bestImg,
             ...(bestGallery ? { galleryImages: bestGallery } : {}),
-            updatedAt: Date.now()
+            updatedAt: existingTs || Date.now()
           };
         });
         const currentIds = new Set(currentPosItems.map(i => i.id));
-        const newItems = itemsWithTs.filter((i: ProductItem) => !currentIds.has(i.id));
+        const newItems = backupProducts
+          .filter((i: ProductItem) => i && i.id && !currentIds.has(i.id) && !existingDeletedProductIds.has(i.id))
+          .map((i: ProductItem) => ({
+            ...i,
+            updatedAt: safeNum(i.updatedAt, 0) || Date.now()
+          }));
         finalProducts = [...mergedExisting, ...newItems];
       }
 
@@ -1323,44 +1392,70 @@ export default function App() {
     // 3. Process Orders strictly for the active store
     const backupOrders = data.currentOrders || data.orders || data.prisha_orders_v4 || [];
     if (Array.isArray(backupOrders) && backupOrders.length > 0) {
-      const ordersWithTs = backupOrders.map(o => ({ ...o, updatedAt: Date.now() }));
+      const ordersNormalized = backupOrders.map((o: OrderRecord) => ({
+        ...o,
+        updatedAt: mode === 'overwrite' ? Date.now() : (safeNum(o.updatedAt, 0) || Date.now())
+      }));
       const finalOrders = mode === 'overwrite'
-        ? ordersWithTs
-        : [...currentOrders, ...ordersWithTs.filter(o => !currentOrders.some(co => co.id === o.id || (co.invoiceNo && co.invoiceNo === o.invoiceNo)))];
+        ? ordersNormalized
+        : [
+            ...currentOrders,
+            ...ordersNormalized.filter((o: OrderRecord) =>
+              o &&
+              !existingDeletedOrderIds.has(o.id) &&
+              !(o.invoiceNo && existingDeletedOrderIds.has(o.invoiceNo)) &&
+              !currentOrders.some(co => co.id === o.id || (co.invoiceNo && co.invoiceNo === o.invoiceNo))
+            )
+          ];
 
       safeLocalStorageSet(currentOrderLocalKey, finalOrders);
       safeLocalStorageSet(`${currentOrderLocalKey}_backup`, finalOrders);
       getActiveOrdersSetter()(finalOrders);
     }
 
+    // Helper to safely merge non-product ledger collections on 'merge' without wiping newer live entries
+    const mergeLedgerById = <T extends { id?: string }>(currentList: T[], backupList: T[]): T[] => {
+      if (mode === 'overwrite') return backupList;
+      const seen = new Set(currentList.map(item => item?.id).filter(Boolean));
+      const additions = backupList.filter(item => item && (!item.id || !seen.has(item.id)));
+      return [...currentList, ...additions];
+    };
+
     // 4. Process Expenses, Purchases, Khata, Rojmel, Bank & Shop Bills STRICTLY for the active shop mode
     if (data.expenses && Array.isArray(data.expenses)) {
-      safeLocalStorageSet(currentExpensesLocalKey, data.expenses);
-      getActiveExpensesSetter()(data.expenses);
+      const merged = mergeLedgerById(currentExpenses, data.expenses);
+      safeLocalStorageSet(currentExpensesLocalKey, merged);
+      getActiveExpensesSetter()(merged);
     }
     if (data.purchases && Array.isArray(data.purchases)) {
-      safeLocalStorageSet(currentPurchasesLocalKey, data.purchases);
-      getActivePurchasesSetter()(data.purchases);
+      const merged = mergeLedgerById(currentPurchases, data.purchases);
+      safeLocalStorageSet(currentPurchasesLocalKey, merged);
+      getActivePurchasesSetter()(merged);
     }
     if (data.rojmelEntries && Array.isArray(data.rojmelEntries)) {
-      safeLocalStorageSet(currentRojmelLocalKey, data.rojmelEntries);
-      getActiveRojmelSetter()(data.rojmelEntries);
+      const merged = mergeLedgerById(currentRojmel, data.rojmelEntries);
+      safeLocalStorageSet(currentRojmelLocalKey, merged);
+      getActiveRojmelSetter()(merged);
     }
     if (data.khataAccounts && Array.isArray(data.khataAccounts)) {
-      safeLocalStorageSet(currentKhataAccountsLocalKey, data.khataAccounts);
-      getActiveKhataAccountsSetter()(data.khataAccounts);
+      const merged = mergeLedgerById(currentKhataAccounts, data.khataAccounts);
+      safeLocalStorageSet(currentKhataAccountsLocalKey, merged);
+      getActiveKhataAccountsSetter()(merged);
     }
     if (data.khataTransactions && Array.isArray(data.khataTransactions)) {
-      safeLocalStorageSet(currentKhataTxLocalKey, data.khataTransactions);
-      getActiveKhataTransactionsSetter()(data.khataTransactions);
+      const merged = mergeLedgerById(currentKhataTransactions, data.khataTransactions);
+      safeLocalStorageSet(currentKhataTxLocalKey, merged);
+      getActiveKhataTransactionsSetter()(merged);
     }
     if (data.bankEntries && Array.isArray(data.bankEntries)) {
-      safeLocalStorageSet(currentBankEntriesLocalKey, data.bankEntries);
-      getActiveBankEntriesSetter()(data.bankEntries);
+      const merged = mergeLedgerById(currentBankEntries, data.bankEntries);
+      safeLocalStorageSet(currentBankEntriesLocalKey, merged);
+      getActiveBankEntriesSetter()(merged);
     }
     if (data.shopBills && Array.isArray(data.shopBills)) {
-      safeLocalStorageSet(currentShopBillsLocalKey, data.shopBills);
-      getActiveShopBillsSetter()(data.shopBills);
+      const merged = mergeLedgerById(currentShopBills, data.shopBills);
+      safeLocalStorageSet(currentShopBillsLocalKey, merged);
+      getActiveShopBillsSetter()(merged);
     }
     if (data.storeSettings) {
       updateStoreSettings(prev => {
@@ -1376,7 +1471,11 @@ export default function App() {
     }
 
     setPendingImportData(null);
-    showToast(`✅ ${finalProducts.length} વસ્તુઓ સફળતાપૂર્વક સાચવાઈ ગઈ! સ્ટોક અપડેટ થઈ ગયો છે.`);
+    showToast(
+      mode === 'merge'
+        ? `✅ ${finalProducts.length} વસ્તુઓ સુરક્ષિત મર્જ થઈ! હાલનો લાઈવ સ્ટોક અને બિલ અકબંધ છે.`
+        : `✅ ${finalProducts.length} વસ્તુઓ બેકઅપ મુજબ અપડેટ થઈ ગઈ!`
+    );
 
     // Try cloud write in background without blocking or reloading
     try {
@@ -1457,10 +1556,10 @@ export default function App() {
       if (it) {
         getActiveStatsSetter()(s => ({
           ...s,
-          dailySales: Number((s.dailySales + it.price).toFixed(2)),
-          itemsSold: s.itemsSold + 1,
-          totalBills: s.totalBills + 1,
-          netProfit: Number((s.netProfit + Math.max(0, it.price - it.costPrice)).toFixed(2))
+          dailySales: Number(fmtFixed(safeNum(s?.dailySales) + safeNum(it.price))),
+          itemsSold: safeNum(s?.itemsSold) + 1,
+          totalBills: safeNum(s?.totalBills) + 1,
+          netProfit: Number(fmtFixed(safeNum(s?.netProfit) + Math.max(0, safeNum(it.price) - safeNum(it.costPrice))))
         }));
         showToast(`⚡ વેચાણ (-1 સ્ટોક): ${it.nameGu} (₹${it.price})`);
       }
@@ -2163,10 +2262,10 @@ export default function App() {
     // Update Stats
     setStats(s => ({
       ...s,
-      dailySales: Number((s.dailySales + totalAmount).toFixed(2)),
-      itemsSold: s.itemsSold + cart.reduce((acc, curr) => acc + curr.quantity, 0),
-      totalBills: s.totalBills + 1,
-      netProfit: Number((s.netProfit + totalProfit).toFixed(2))
+      dailySales: Number(fmtFixed(safeNum(s?.dailySales) + safeNum(totalAmount))),
+      itemsSold: safeNum(s?.itemsSold) + cart.reduce((acc, curr) => acc + safeNum(curr.quantity), 0),
+      totalBills: safeNum(s?.totalBills) + 1,
+      netProfit: Number(fmtFixed(safeNum(s?.netProfit) + safeNum(totalProfit)))
     }));
 
     // Clear Cart, Close Drawer & Show Instant Success Modal (without full invoice for customer privacy)
@@ -2222,9 +2321,9 @@ export default function App() {
 
       getActiveStatsSetter()(s => ({
         ...s,
-        dailySales: Number((s.dailySales + ord.total).toFixed(2)),
-        totalBills: s.totalBills + 1,
-        itemsSold: s.itemsSold + ord.items.reduce((acc, curr) => acc + curr.qty, 0)
+        dailySales: Number(fmtFixed(safeNum(s?.dailySales) + safeNum(ord.total))),
+        totalBills: safeNum(s?.totalBills) + 1,
+        itemsSold: safeNum(s?.itemsSold) + (ord.items || []).reduce((acc, curr) => acc + safeNum(curr.qty), 0)
       }));
 
       activeTrashSetter(prev => prev.filter(t => t.id !== record.id));
@@ -2347,38 +2446,53 @@ export default function App() {
         applyInventoryUpdate(
           prev =>
             prev.map(p => {
-              const matchedItem = orderToDelete.items.find(
-                it => it.productId === p.id || it.name === p.nameGu || it.name === p.nameEn
+              if (typeof p.stock !== 'number') return p;
+              const matchedItems = orderToDelete.items.filter(
+                it => it.productId === p.id || it.name === p.nameGu || it.name === p.nameEn || it.name?.startsWith(p.nameGu)
               );
-              if (matchedItem && typeof p.stock === 'number') {
-                return { ...p, stock: p.stock + matchedItem.qty, updatedAt: Date.now() };
-              }
-              return p;
+              if (matchedItems.length === 0) return p;
+
+              let totalRestore = 0;
+              const boxPacking = p.boxPackingQty || 10;
+              const isBoxStock = ['બોક્સ', 'પેકેટ', 'box', 'packet', 'pkt'].some(u => (p.unit || '').toLowerCase().includes(u.toLowerCase()));
+              matchedItems.forEach(it => {
+                const isLoose = Boolean(it.isLoose || (it.name && it.name.includes('(છૂટક)')));
+                if (isLoose) {
+                  totalRestore += isBoxStock ? it.qty / boxPacking : it.qty;
+                } else {
+                  totalRestore += !isBoxStock && (it.unit === 'બોક્સ' || it.unit === 'પેકેટ') ? it.qty * boxPacking : it.qty;
+                }
+              });
+              return { ...p, stock: Number(fmtFixed(safeNum(p.stock) + safeNum(totalRestore))), updatedAt: Date.now() };
             }),
           { reason: 'બિલ ડિલીટ રીસ્ટોક', refNo: orderToDelete.invoiceNo }
         );
 
         // calculate profit to deduct
-        const totalProfitToDeduct = orderToDelete.items.reduce((sum, item) => {
-          if (item.productId) {
-            const prod = currentPosItems.find(p => p.id === item.productId);
-            if (prod) {
-              return sum + (Math.max(0, item.price - prod.costPrice) * item.qty);
-            }
-          }
-          return sum + (item.price * item.qty * 0.1);
-        }, 0);
+        const totalProfitToDeduct = typeof orderToDelete.profit === 'number' && !isNaN(orderToDelete.profit)
+          ? orderToDelete.profit
+          : (orderToDelete.items || []).reduce((sum, item) => {
+              if (item.productId) {
+                const prod = currentPosItems.find(p => p.id === item.productId);
+                if (prod) {
+                  const isLoose = Boolean(item.isLoose || (item.name && item.name.includes('(છૂટક)')));
+                  const unitCost = getEffectiveCostPrice(prod, isLoose);
+                  return sum + (Math.max(0, safeNum(item.price) - unitCost) * safeNum(item.qty));
+                }
+              }
+              return sum + (safeNum(item.price) * safeNum(item.qty) * 0.1);
+            }, 0);
 
         // Deduct from business stats
         getActiveStatsSetter()(s => ({
           ...s,
-          dailySales: Math.max(0, Number((s.dailySales - orderToDelete.total).toFixed(2))),
-          totalBills: Math.max(0, s.totalBills - 1),
+          dailySales: Math.max(0, Number(fmtFixed(safeNum(s?.dailySales) - safeNum(orderToDelete.total)))),
+          totalBills: Math.max(0, safeNum(s?.totalBills) - 1),
           itemsSold: Math.max(
             0,
-            s.itemsSold - orderToDelete.items.reduce((acc, curr) => acc + curr.qty, 0)
+            safeNum(s?.itemsSold) - (orderToDelete.items || []).reduce((acc, curr) => acc + safeNum(curr.qty), 0)
           ),
-          netProfit: Math.max(0, Number((s.netProfit - totalProfitToDeduct).toFixed(2)))
+          netProfit: Math.max(0, Number(fmtFixed(safeNum(s?.netProfit) - safeNum(totalProfitToDeduct))))
         }));
 
         const trashRec: TrashRecord = {
@@ -2735,77 +2849,88 @@ export default function App() {
     if (!prod) return;
 
     const qty = Math.max(1, posSelectedQty || 1);
-    setPosBillItems(prev => {
-      const existing = prev.find(item => item.product?.id === prod.id);
-      if (existing) {
-        return prev.map(item =>
-          item.product?.id === prod.id
-            ? { ...item, qty: item.qty + qty }
-            : item
-        );
-      }
-      return [
-        ...prev,
-        {
-          id: `pos-${Date.now()}-${Math.random()}`,
-          product: prod,
-          name: prod.nameGu,
-          qty,
-          price: prod.price,
-          unit: prod.unit
-        }
-      ];
-    });
-
+    handlePosAddProductDirect(prod, qty, posSellAsLoose);
     setPosSelectedQty(1);
-    showToast(`➕ "${prod.nameGu}" (${qty} ${prod.unit}) બિલમાં ઉમેરાઈ!`);
+    setPosSellAsLoose(false);
   };
 
-  const handlePosAddProductDirect = (prod: ProductItem, qty = 1) => {
+  const handlePosAddProductDirect = (prod: ProductItem, qty = 1, isLoose = false) => {
     const safeQty = Math.max(1, qty);
+    const boxPacking = prod.boxPackingQty || 10;
+    const loosePrice = typeof prod.loosePrice === 'number' && prod.loosePrice > 0
+      ? prod.loosePrice
+      : Math.max(1, Math.round(prod.price / boxPacking));
+    const looseUnit = prod.looseUnit || 'નંગ';
+
+    const itemName = isLoose ? `${prod.nameGu} (છૂટક)` : prod.nameGu;
+    const itemPrice = isLoose ? loosePrice : prod.price;
+    const itemUnit = isLoose ? looseUnit : prod.unit;
+    const targetKey = isLoose ? `${prod.id}-loose` : prod.id;
+
     setPosBillItems(prev => {
-      const existing = prev.find(item => item.product?.id === prod.id);
+      const existing = prev.find(item =>
+        item.id === targetKey ||
+        (isLoose
+          ? (item.product?.id === prod.id && item.name.includes('(છૂટક)'))
+          : (item.product?.id === prod.id && !item.name.includes('(છૂટક)')))
+      );
       if (existing) {
         return prev.map(item =>
-          item.product?.id === prod.id ? { ...item, qty: item.qty + safeQty } : item
+          item === existing ? { ...item, qty: item.qty + safeQty } : item
         );
       }
       return [
         ...prev,
         {
-          id: `pos-${Date.now()}-${Math.random()}`,
+          id: targetKey,
           product: prod,
-          name: prod.nameGu,
+          name: itemName,
           qty: safeQty,
-          price: prod.price,
-          unit: prod.unit
+          price: itemPrice,
+          unit: itemUnit
         }
       ];
     });
-    showToast(`➕ "${prod.nameGu}" (+${safeQty} ${prod.unit}) બિલમાં ઉમેરાઈ!`);
+    showToast(`➕ "${itemName}" (+${safeQty} ${itemUnit}) બિલમાં ઉમેરાઈ!`);
   };
 
-  const handlePosSetProductQty = (prod: ProductItem, nextQty: number) => {
+  const handlePosSetProductQty = (prod: ProductItem, nextQty: number, isLoose = false) => {
+    const targetKey = isLoose ? `${prod.id}-loose` : prod.id;
     if (nextQty <= 0) {
-      setPosBillItems(prev => prev.filter(item => item.product?.id !== prod.id));
+      setPosBillItems(prev =>
+        prev.filter(item =>
+          isLoose
+            ? item.id !== targetKey && !(item.product?.id === prod.id && item.name.includes('(છૂટક)'))
+            : item.id !== targetKey && !(item.product?.id === prod.id && !item.name.includes('(છૂટક)'))
+        )
+      );
       return;
     }
     setPosBillItems(prev => {
-      const existing = prev.find(item => item.product?.id === prod.id);
+      const existing = prev.find(item =>
+        isLoose
+          ? item.id === targetKey || (item.product?.id === prod.id && item.name.includes('(છૂટક)'))
+          : item.id === targetKey || (item.product?.id === prod.id && !item.name.includes('(છૂટક)'))
+      );
       if (existing) {
         return prev.map(item =>
-          item.product?.id === prod.id ? { ...item, qty: nextQty } : item
+          item === existing ? { ...item, qty: nextQty } : item
         );
       }
+      const boxPacking = prod.boxPackingQty || 10;
+      const loosePrice = typeof prod.loosePrice === 'number' && prod.loosePrice > 0
+        ? prod.loosePrice
+        : Math.max(1, Math.round(prod.price / boxPacking));
+      const looseUnit = prod.looseUnit || 'નંગ';
       return [
         ...prev,
         {
-          id: `pos-${Date.now()}-${Math.random()}`,
+          id: targetKey,
           product: prod,
-          name: prod.nameGu,
+          name: isLoose ? `${prod.nameGu} (છૂટક)` : prod.nameGu,
           qty: nextQty,
-          price: prod.price,
-          unit: prod.unit
+          price: isLoose ? loosePrice : prod.price,
+          unit: isLoose ? looseUnit : prod.unit
         }
       ];
     });
@@ -2910,14 +3035,16 @@ export default function App() {
           qty: b.qty,
           price: b.price,
           unit: b.unit,
-          productId: b.product?.id
+          productId: b.product?.id,
+          isLoose: b.id.includes('-loose') || b.name.includes('(છૂટક)')
         }))
       : cart.map(c => ({
           name: c.product.nameGu,
           qty: c.quantity,
           price: c.product.price,
           unit: c.product.unit,
-          productId: c.product.id
+          productId: c.product.id,
+          isLoose: false
         }));
 
     if (billItems.length === 0) {
@@ -2928,32 +3055,42 @@ export default function App() {
     const orderId = getNextOrderNumber();
     const now = new Date();
     const dateFormatted = `${now.toLocaleDateString('en-GB')} ${now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
-    const billSubtotal = Number(billItems.reduce((sum, item) => sum + item.price * item.qty, 0).toFixed(2));
+    const billSubtotal = Number(fmtFixed(billItems.reduce((sum, item) => sum + safeNum(item.price) * safeNum(item.qty), 0)));
     const rawDiscountRs = posDiscountType === 'pct'
-      ? (billSubtotal * Math.max(0, Number(posDiscount) || 0)) / 100
-      : Math.max(0, Number(posDiscount) || 0);
-    const actualDiscountRs = Number(Math.min(billSubtotal, rawDiscountRs).toFixed(2));
-    const finalTotal = Math.max(0, Number((billSubtotal - actualDiscountRs).toFixed(2)));
+      ? (billSubtotal * Math.max(0, safeNum(posDiscount))) / 100
+      : Math.max(0, safeNum(posDiscount));
+    const actualDiscountRs = Number(fmtFixed(Math.min(billSubtotal, rawDiscountRs)));
+    const finalTotal = Math.max(0, Number(fmtFixed(billSubtotal - actualDiscountRs)));
     
     // Calculate gross item profit, then subtract actual bill discount for exact net profit
     const grossProfit = billItems.reduce((sum, item) => {
-      if (item.productId) {
-        const prod = currentPosItems.find(p => p.id === item.productId);
-        if (prod && typeof prod.costPrice === 'number' && prod.costPrice > 0) {
-          return sum + ((item.price - prod.costPrice) * item.qty);
-        }
+      const prod = item.productId
+        ? currentPosItems.find(p => p.id === item.productId)
+        : currentPosItems.find(p => p.nameGu === item.name || item.name.startsWith(p.nameGu));
+      if (prod && typeof prod.costPrice === 'number' && prod.costPrice > 0) {
+        const isLoose = Boolean(item.isLoose || item.name.includes('(છૂટક)'));
+        const effectiveCost = getEffectiveCostPrice(prod, isLoose);
+        return sum + ((safeNum(item.price) - effectiveCost) * safeNum(item.qty));
       }
-      return sum + (item.price * item.qty * 0.1); // Fallback 10% profit if custom item
+      return sum + (safeNum(item.price) * safeNum(item.qty) * 0.1); // Fallback 10% profit if custom item
     }, 0);
-    const totalProfit = Number((grossProfit - actualDiscountRs).toFixed(2));
+    const totalProfit = Number(fmtFixed(grossProfit - actualDiscountRs));
 
     // Build discount / negotiated-rate note for exact audit history
     const noteParts: string[] = [];
     billItems.forEach(item => {
       if (item.productId) {
         const prod = currentPosItems.find(p => p.id === item.productId);
-        if (prod && typeof prod.price === 'number' && prod.price > 0 && item.price !== prod.price) {
-          noteParts.push(`${item.name}: ₹${prod.price}→₹${item.price}`);
+        if (prod && typeof prod.price === 'number' && prod.price > 0) {
+          const boxPacking = prod.boxPackingQty || 10;
+          const expectedPrice = item.isLoose
+            ? (typeof prod.loosePrice === 'number' && prod.loosePrice > 0
+                ? prod.loosePrice
+                : Math.max(1, Math.round(prod.price / boxPacking)))
+            : prod.price;
+          if (item.price !== expectedPrice) {
+            noteParts.push(`${item.name}: ₹${expectedPrice}→₹${item.price}`);
+          }
         }
       }
     });
@@ -2965,15 +3102,37 @@ export default function App() {
     }
     const finalOrderNotes = noteParts.length > 0 ? noteParts.join(' | ') : undefined;
 
-    // Deduct stock for inventory products with updatedAt & audit log
+    // Deduct stock for inventory products (supporting whole boxes and loose items) with updatedAt & audit log
     applyInventoryUpdate(
       prev =>
         prev.map(p => {
-          const inB = billItems.find(b => b.productId === p.id || b.name === p.nameGu || b.name === p.nameEn);
-          if (inB && typeof p.stock === 'number') {
-            return { ...p, stock: Math.max(0, p.stock - inB.qty), updatedAt: Date.now() };
-          }
-          return p;
+          if (typeof p.stock !== 'number') return p;
+          const matchedItems = billItems.filter(b => b.productId === p.id || b.name === p.nameGu || b.name.startsWith(p.nameGu));
+          if (matchedItems.length === 0) return p;
+
+          let totalDeduction = 0;
+          const boxPacking = p.boxPackingQty || 10;
+          const isBoxStock = ['બોક્સ', 'પેકેટ', 'box', 'packet', 'pkt'].some(u => (p.unit || '').toLowerCase().includes(u.toLowerCase()));
+
+          matchedItems.forEach(b => {
+            const isLoose = b.name.includes('(છૂટક)');
+            if (isLoose) {
+              if (isBoxStock) {
+                totalDeduction += b.qty / boxPacking;
+              } else {
+                totalDeduction += b.qty;
+              }
+            } else {
+              if (!isBoxStock && (b.unit === 'બોક્સ' || b.unit === 'પેકેટ')) {
+                totalDeduction += b.qty * boxPacking;
+              } else {
+                totalDeduction += b.qty;
+              }
+            }
+          });
+
+          const nextStock = Math.max(0, Number(fmtFixed(safeNum(p.stock) - totalDeduction)));
+          return { ...p, stock: nextStock, updatedAt: Date.now() };
         }),
       { reason: 'કાઉન્ટર બિલ', refNo: orderId }
     );
@@ -2994,6 +3153,8 @@ export default function App() {
           price: b.price,
           unit: b.unit,
           productId: b.productId,
+          isLoose: Boolean(b.isLoose),
+          itemCode: prod ? getItemCode(prod) : undefined,
           hsnCode: prod?.hsnCode || detected.hsnCode,
           gstRate: prod?.gstRate !== undefined ? prod.gstRate : detected.gstRate
         };
@@ -3008,6 +3169,7 @@ export default function App() {
       paymentStatus: posPaymentMode === 'બાકી (Credit)' ? 'બાકી' : 'Paid',
       orderType: 'counter',
       orderStatus: 'delivered',
+      timestamp: now.getTime(),
       statusUpdatedAt: dateFormatted
     };
 
@@ -3017,10 +3179,10 @@ export default function App() {
 
     getActiveStatsSetter()(s => ({
       ...s,
-      dailySales: Number((s.dailySales + finalTotal).toFixed(2)),
-      itemsSold: s.itemsSold + billItems.reduce((acc, curr) => acc + curr.qty, 0),
-      totalBills: s.totalBills + 1,
-      netProfit: Number((s.netProfit + totalProfit).toFixed(2))
+      dailySales: Number(fmtFixed(safeNum(s?.dailySales) + safeNum(finalTotal))),
+      itemsSold: safeNum(s?.itemsSold) + billItems.reduce((acc, curr) => acc + safeNum(curr.qty), 0),
+      totalBills: safeNum(s?.totalBills) + 1,
+      netProfit: Number(fmtFixed(safeNum(s?.netProfit) + safeNum(totalProfit)))
     }));
 
     setPosBillItems([]);
@@ -3100,9 +3262,16 @@ export default function App() {
     // If wishlist filter is active, only show wishlisted items
     if (sortOption === 'wishlist' && !wishlist.includes(item.id)) return false;
 
+    const cleanSearchCode = searchQuery.trim().replace(/^#/, '').toLowerCase();
+    const itemCodeVal = productCodeMap.get(item.id) || '';
     const matchesSearch =
       (item.nameGu || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (item.nameEn || '').toLowerCase().includes(searchQuery.toLowerCase());
+      (item.nameEn || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (item.category || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (item.barcode || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (cleanSearchCode && itemCodeVal.toLowerCase() === cleanSearchCode) ||
+      (cleanSearchCode && itemCodeVal.toLowerCase().includes(cleanSearchCode)) ||
+      (searchQuery.trim() && `#${itemCodeVal}`.toLowerCase() === searchQuery.trim().toLowerCase());
     const matchesCat =
       selectedCategory === 'all'
         ? true
@@ -3950,24 +4119,42 @@ export default function App() {
                 </button>
               )}
 
-              {['all', ...Array.from(new Set((currentPosItems || []).filter(p => p && p.category).map(p => p.category)))].map(cat => (
-                <button
-                  key={cat}
-                  onClick={() => setSelectedCategory(cat)}
-                  className={`px-3 py-1.5 rounded-xl whitespace-nowrap transition-all flex items-center gap-1.5 cursor-pointer border ${
-                    selectedCategory === cat
-                      ? 'bg-[#0B1E48] text-white border-blue-900 shadow-2xs'
-                      : 'bg-neutral-100 text-neutral-700 border-neutral-200 hover:bg-neutral-200'
-                  }`}
-                >
-                  <span>{cat === 'all' ? '🛍️ બધી પ્રોડક્ટ્સ' : `✨ ${cat}`}</span>
-                  {cat !== 'all' && (
+              {/* All products button */}
+              <button
+                key="all"
+                onClick={() => setSelectedCategory('all')}
+                className={`px-3 py-1.5 rounded-xl whitespace-nowrap transition-all flex items-center gap-1.5 cursor-pointer border ${
+                  selectedCategory === 'all'
+                    ? 'bg-[#0B1E48] text-white border-blue-900 shadow-2xs'
+                    : 'bg-neutral-100 text-neutral-700 border-neutral-200 hover:bg-neutral-200'
+                }`}
+              >
+                <span>🛍️ બધી પ્રોડક્ટ્સ</span>
+                <span className="opacity-70 text-[10px]">
+                  ({(currentPosItems || []).length})
+                </span>
+              </button>
+
+              {/* Unique categories sorted alphabetically A to Z (ABCD ક્રમ) with #1 to #31 serials */}
+              {Array.from(new Set((currentPosItems || []).filter(p => p && p.category).map(p => p.category)))
+                .sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base' }))
+                .map((cat, idx) => (
+                  <button
+                    key={cat}
+                    onClick={() => setSelectedCategory(cat)}
+                    className={`px-3 py-1.5 rounded-xl whitespace-nowrap transition-all flex items-center gap-1.5 cursor-pointer border ${
+                      selectedCategory === cat
+                        ? 'bg-[#0B1E48] text-white border-blue-900 shadow-2xs font-black'
+                        : 'bg-neutral-100 text-neutral-700 border-neutral-200 hover:bg-neutral-200 font-bold'
+                    }`}
+                  >
+                    <span className="font-mono text-[10px] text-amber-500 font-black mr-0.5">#{idx + 1}</span>
+                    <span>✨ {cat}</span>
                     <span className="opacity-70 text-[10px]">
                       ({(currentPosItems || []).filter(p => p && p.category === cat).length})
                     </span>
-                  )}
-                </button>
-              ))}
+                  </button>
+                ))}
             </div>
           </div>
 
@@ -4159,6 +4346,14 @@ export default function App() {
                   {/* Product Info */}
                   <div className={`flex-1 flex flex-col justify-between space-y-2 ${isListView ? 'py-1' : 'p-3'}`}>
                     <div className="cursor-pointer" onClick={(e) => { e.stopPropagation(); setSelectedProductForModal(item); }}>
+                      <div className="flex items-center gap-1.5 mb-1">
+                        <span className="bg-[#0B1E48] text-white font-mono text-[9.5px] font-black px-1.5 py-0.5 rounded shadow-2xs">
+                          #{productCodeMap.get(item.id) || getItemCode(item)}
+                        </span>
+                        <span className="text-[9.5px] font-bold text-neutral-500 bg-neutral-100 px-1.5 py-0.5 rounded truncate">
+                          {item.category}
+                        </span>
+                      </div>
                       <h3 className={`${getProductTextSizeClasses()} font-black text-neutral-900 leading-snug line-clamp-2`}>
                         {item.nameGu}
                       </h3>
@@ -4656,19 +4851,19 @@ export default function App() {
                         value={selectedStatsYear}
                         onChange={(e) => setSelectedStatsYear(e.target.value)}
                         className="bg-white/15 hover:bg-white/25 text-amber-300 border border-white/30 rounded-lg px-2 py-0.5 text-[11px] font-black outline-none cursor-pointer"
-                        title="નાણાકીય વર્ષ (એપ્રિલ–માર્ચ) અથવા કેલેન્ડર વર્ષ પસંદ કરો"
+                        title="વર્ષ મુજબ હિસાબ પસંદ કરો"
                       >
-                        <optgroup label="નાણાકીય વર્ષ (એપ્રિલ – માર્ચ)" className="text-black bg-white">
-                          {availableStatsFYStarts.map(fyStart => (
-                            <option key={`fy:${fyStart}`} value={`fy:${fyStart}`} className="text-black bg-white">
-                              📅 {formatFYLabel(fyStart)} (એપ્રિલ–માર્ચ)
+                        <optgroup label="કેલેન્ડર વર્ષ (1 જાન્યુ. – 31 ડિસે.)" className="text-black bg-white">
+                          {availableStatsCalYears.map(yr => (
+                            <option key={`cal:${yr}`} value={`cal:${yr}`} className="text-black bg-white">
+                              📆 વર્ષ {yr} {yr === currentYearNum ? '(ચાલુ વર્ષ)' : ''}
                             </option>
                           ))}
                         </optgroup>
-                        <optgroup label="કેલેન્ડર વર્ષ (જાન્યુ. – ડિસે.)" className="text-black bg-white">
-                          {availableStatsCalYears.map(yr => (
-                            <option key={`cal:${yr}`} value={`cal:${yr}`} className="text-black bg-white">
-                              📆 વર્ષ {yr} (જાન્યુ.–ડિસે.)
+                        <optgroup label="નાણાકીય વર્ષ (1 એપ્રિલ – 31 માર્ચ)" className="text-black bg-white">
+                          {availableStatsFYStarts.map(fyStart => (
+                            <option key={`fy:${fyStart}`} value={`fy:${fyStart}`} className="text-black bg-white">
+                              📅 {formatFYLabel(fyStart)} (એપ્રિલ–માર્ચ)
                             </option>
                           ))}
                         </optgroup>
@@ -4676,6 +4871,18 @@ export default function App() {
                           🗂️ બધા વર્ષ (All Time)
                         </option>
                       </select>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBusinessReportsInitialTab('sales');
+                          setShowBusinessReportsModal(true);
+                        }}
+                        className="bg-amber-400 hover:bg-amber-500 text-black text-[10px] font-black px-2 py-0.5 rounded-md cursor-pointer flex items-center gap-1 shadow-2xs"
+                        title="મહિનાવાર અને વર્ષવાર સંપૂર્ણ વેચાણ રિપોર્ટ જુઓ"
+                      >
+                        <BarChart3 className="w-3 h-3" />
+                        <span>રિપોર્ટ</span>
+                      </button>
                     </h3>
                     <p className="text-[11px] text-blue-200 font-bold">
                       {selectedYearLabel} ({selectedYearRangeText}) • ખરીદ ભાવ, વેચાણ ભાવ (MRP) અને અસલી નફો
@@ -4698,11 +4905,11 @@ export default function App() {
                   </div>
                   <div className="bg-white/10 px-3 py-2 rounded-xl border border-white/20 text-center">
                     <span className="block text-[10px] text-blue-200 font-bold">કુલ ખરીદ મૂલ્ય</span>
-                    <span className="text-sm sm:text-base font-black text-rose-300">₹{displayCostStockValue.toFixed(2)}</span>
+                    <span className="text-sm sm:text-base font-black text-rose-300">₹{fmtFixed(displayCostStockValue)}</span>
                   </div>
                   <div className="bg-white/10 px-3 py-2 rounded-xl border border-white/20 text-center col-span-2 sm:col-span-1">
                     <span className="block text-[10px] text-blue-200 font-bold">કુલ વેચાણ (MRP)</span>
-                    <span className="text-sm sm:text-base font-black text-amber-300">₹{displaySellingStockValue.toFixed(2)}</span>
+                    <span className="text-sm sm:text-base font-black text-amber-300">₹{fmtFixed(displaySellingStockValue)}</span>
                   </div>
                 </div>
               </div>
@@ -4713,59 +4920,61 @@ export default function App() {
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
             <div
               onClick={() => {
-                const val = prompt('દૈનિક વેચાણ (Today) કરેક્શન/સુધારો (+/-):', (currentStats?.correctionDaily || 0).toString());
+                const val = prompt('દૈનિક વેચાણ (Today) કરેક્શન/સુધારો (+/-):', safeNum(currentStats?.correctionDaily).toString());
                 if (val !== null) getActiveStatsSetter()(s => ({ ...s, correctionDaily: Number(val) || 0 }));
               }}
               className="bg-white p-3.5 rounded-xl border border-neutral-300 shadow-sm cursor-pointer hover:border-orange-500 transition-colors"
             >
               <p className="text-[11px] font-bold text-neutral-500 uppercase">💰 આજનું વેચાણ</p>
-              <h3 className="text-xl font-black text-orange-600 truncate">₹{(displayTodaySales || 0).toFixed(0)}</h3>
+              <h3 className="text-xl font-black text-orange-600 truncate">₹{fmtFixed(displayTodaySales, 0)}</h3>
               <p className="text-[10px] font-bold text-emerald-700 mt-0.5 truncate">
-                આજનો નફો: ₹{calcTodayProfit.toFixed(0)}
+                આજનો નફો: ₹{fmtFixed(calcTodayProfit, 0)}
               </p>
             </div>
 
             <div
               onClick={() => {
-                const val = prompt('અઠવાડિયાનું વેચાણ (Weekly) કરેક્શન/સુધારો (+/-):', (currentStats?.correctionWeekly || 0).toString());
+                const val = prompt('અઠવાડિયાનું વેચાણ (Weekly) કરેક્શન/સુધારો (+/-):', safeNum(currentStats?.correctionWeekly).toString());
                 if (val !== null) getActiveStatsSetter()(s => ({ ...s, correctionWeekly: Number(val) || 0 }));
               }}
               className="bg-white p-3.5 rounded-xl border border-neutral-300 shadow-sm cursor-pointer hover:border-blue-500 transition-colors"
+              title={`ચાલુ અઠવાડિયું: ₹${fmtFixed(displayWeekSales, 0)} | છેલ્લા 7 દિવસનું કુલ: ₹${fmtFixed(calc7DaysSales, 0)}`}
             >
               <p className="text-[11px] font-bold text-neutral-500 uppercase">📅 આ અઠવાડિયું</p>
-              <h3 className="text-xl font-black text-blue-700 truncate">₹{(displayWeekSales || 0).toFixed(0)}</h3>
-              <p className="text-[10px] font-bold text-emerald-700 mt-0.5 truncate">
-                અઠ. નફો: ₹{calcWeekProfit.toFixed(0)}
+              <h3 className="text-xl font-black text-blue-700 truncate">₹{fmtFixed(displayWeekSales, 0)}</h3>
+              <p className="text-[10px] font-bold text-blue-700 mt-0.5 truncate">
+                નફો: ₹{fmtFixed(calcWeekProfit, 0)} {calc7DaysSales > calcWeekSales ? `• છેલ્લા 7 દિવસ: ₹${fmtFixed(calc7DaysSales, 0)}` : ''}
               </p>
             </div>
 
             <div
               onClick={() => {
-                const val = prompt('મહિનાનું વેચાણ (Monthly) કરેક્શન/સુધારો (+/-):', (currentStats?.correctionMonthly || 0).toString());
+                const val = prompt('મહિનાનું વેચાણ (Monthly) કરેક્શન/સુધારો (+/-):', safeNum(currentStats?.correctionMonthly).toString());
                 if (val !== null) getActiveStatsSetter()(s => ({ ...s, correctionMonthly: Number(val) || 0 }));
               }}
               className="bg-white p-3.5 rounded-xl border border-neutral-300 shadow-sm cursor-pointer hover:border-emerald-500 transition-colors"
+              title={`ચાલુ મહિનો (${currentMonthName}): ₹${fmtFixed(displayMonthSales, 0)} | ગયા મહિને (${lastMonthName}): ₹${fmtFixed(calcLastMonthSales, 0)}`}
             >
-              <p className="text-[11px] font-bold text-neutral-500 uppercase">📈 આ મહિનો</p>
-              <h3 className="text-xl font-black text-emerald-600 truncate">₹{(displayMonthSales || 0).toFixed(0)}</h3>
+              <p className="text-[11px] font-bold text-neutral-500 uppercase truncate">📈 આ મહિનો ({currentMonthName})</p>
+              <h3 className="text-xl font-black text-emerald-600 truncate">₹{fmtFixed(displayMonthSales, 0)}</h3>
               <p className="text-[10px] font-bold text-emerald-700 mt-0.5 truncate">
-                માસિક નફો: ₹{calcMonthProfit.toFixed(0)}
+                નફો: ₹{fmtFixed(calcMonthProfit, 0)} {calcLastMonthSales > 0 ? `• ગયા મહિને (${lastMonthName}): ₹${fmtFixed(calcLastMonthSales, 0)}` : ''}
               </p>
             </div>
 
             <div
               onClick={() => {
                 if (!isViewingCurrentYearPeriod) return;
-                const val = prompt(`${selectedYearLabel} વેચાણ કરેક્શન/સુધારો (+/-):`, (currentStats?.correctionYearly || 0).toString());
+                const val = prompt(`${selectedYearLabel} વેચાણ કરેક્શન/સુધારો (+/-):`, safeNum(currentStats?.correctionYearly).toString());
                 if (val !== null) getActiveStatsSetter()(s => ({ ...s, correctionYearly: Number(val) || 0 }));
               }}
               className="bg-white p-3.5 rounded-xl border border-neutral-300 shadow-sm cursor-pointer hover:border-purple-500 transition-colors"
               title={selectedYearRangeText}
             >
               <p className="text-[11px] font-bold text-neutral-500 uppercase truncate">🏆 {selectedYearLabel}</p>
-              <h3 className="text-xl font-black text-purple-700 truncate">₹{(displayYearSales || 0).toFixed(0)}</h3>
+              <h3 className="text-xl font-black text-purple-700 truncate">₹{fmtFixed(displayYearSales, 0)}</h3>
               <p className="text-[10px] font-bold text-purple-700 mt-0.5 truncate">
-                નફો: ₹{calcYearProfit.toFixed(0)} • {calcSelectedYearBills} બિલ
+                નફો: ₹{fmtFixed(calcYearProfit, 0)} • {calcSelectedYearBills} બિલ
               </p>
             </div>
             
@@ -4778,22 +4987,22 @@ export default function App() {
             </div>
             
             <div className="bg-emerald-50/60 p-3.5 rounded-xl border border-emerald-300 shadow-sm">
-              <p className="text-[11px] font-bold text-emerald-800 uppercase">📊 વેચાણ નફો ({selectedYearLabel})</p>
-              <h3 className="text-xl font-black text-green-700 truncate">₹{calcYearProfit.toFixed(0)}</h3>
+              <p className="text-[11px] font-bold text-emerald-800 uppercase truncate">📊 વેચાણ નફો ({selectedYearLabel})</p>
+              <h3 className="text-xl font-black text-green-700 truncate">₹{fmtFixed(calcYearProfit, 0)}</h3>
               <p className="text-[10px] font-bold text-emerald-700 mt-0.5 truncate">
-                આજે: ₹{calcTodayProfit.toFixed(0)} | મહિનો: ₹{calcMonthProfit.toFixed(0)}
+                આજે: ₹{fmtFixed(calcTodayProfit, 0)} | આ મહિને: ₹{fmtFixed(calcMonthProfit, 0)}
               </p>
             </div>
 
             <div
               onClick={() => {
-                const val = prompt('કુલ ખરીદ સ્ટોક મૂલ્ય કરેક્શન (+/-):', (currentStats?.correctionStockVal || 0).toString());
+                const val = prompt('કુલ ખરીદ સ્ટોક મૂલ્ય કરેક્શન (+/-):', safeNum(currentStats?.correctionStockVal).toString());
                 if (val !== null) getActiveStatsSetter()(s => ({ ...s, correctionStockVal: Number(val) || 0 }));
               }}
               className="bg-white p-3 rounded-xl border border-neutral-300 shadow-2xs cursor-pointer hover:border-rose-500 transition-colors"
             >
               <p className="text-[10px] font-bold text-neutral-500">🛒 કુલ ખરીદ માલ મૂલ્ય</p>
-              <h3 className="text-sm sm:text-base font-black text-rose-600">₹{(displayCostStockValue || 0).toFixed(2)}</h3>
+              <h3 className="text-sm sm:text-base font-black text-rose-600">₹{fmtFixed(displayCostStockValue)}</h3>
               <span className="text-[9px] text-neutral-400 font-bold">હાજર માલ ખરીદ | ક્લિક કરી બદલો</span>
             </div>
 
@@ -4801,8 +5010,8 @@ export default function App() {
               className="bg-white p-3 rounded-xl border border-neutral-300 shadow-2xs"
             >
               <p className="text-[10px] font-bold text-neutral-500">🏷️ કુલ વેચાણ મૂલ્ય (MRP)</p>
-              <h3 className="text-sm sm:text-base font-black text-emerald-700">₹{(displaySellingStockValue || 0).toFixed(2)}</h3>
-              <span className="text-[9px] text-emerald-700 font-bold">માલ પર અંદાજિત નફો: +₹{stockPotentialProfit.toFixed(2)}</span>
+              <h3 className="text-sm sm:text-base font-black text-emerald-700">₹{fmtFixed(displaySellingStockValue)}</h3>
+              <span className="text-[9px] text-emerald-700 font-bold">માલ પર અંદાજિત નફો: +₹{fmtFixed(stockPotentialProfit)}</span>
             </div>
 
             <div
@@ -4885,51 +5094,108 @@ export default function App() {
                 {!showCustomPosInput ? (
                   /* Standard Product Dropdown Selector & Barcode Scanner */
                   <div className="space-y-2">
-                    {/* BARCODE SCANNER QUICK INPUT BOX */}
+                    {/* BARCODE & ITEM CODE QUICK INPUT BOX */}
                     <div className="bg-amber-50 p-2 rounded-lg border border-amber-300 flex items-center gap-2">
                       <span className="text-sm">📷</span>
                       <input
                         type="text"
-                        placeholder="બારકોડ સ્કેન કરો / ટાઈપ કરો (Scan Barcode)..."
+                        placeholder="કોડ #001-250 અથવા બારકોડ ટાઈપ કરો / સ્કેન કરો (Enter = સીધું ઉમેરો)..."
                         onKeyDown={e => {
                           if (e.key === 'Enter') {
                             const code = (e.target as HTMLInputElement).value.trim();
                             if (code) {
-                              const found = currentPosItems.find(p => p.barcode === code || p.id === code || p.nameGu.toLowerCase().includes(code.toLowerCase()));
+                              const cleanCode = code.replace(/^#/, '').trim();
+                              const found = currentPosItems.find(
+                                (p, idx) =>
+                                  p.barcode === code ||
+                                  p.id === code ||
+                                  productCodeMap.get(p.id) === cleanCode ||
+                                  (p.itemCode && p.itemCode.trim() === code) ||
+                                  String(idx + 1) === cleanCode ||
+                                  String(idx + 1).padStart(3, '0') === cleanCode ||
+                                  p.nameGu.toLowerCase().includes(code.toLowerCase()) ||
+                                  p.nameEn.toLowerCase().includes(code.toLowerCase())
+                              );
                               if (found) {
-                                setPosBillItems(prev => {
-                                  const existing = prev.find(i => i.product?.id === found.id || i.id === found.id);
-                                  if (existing) {
-                                    return prev.map(i => i.product?.id === found.id || i.id === found.id ? { ...i, qty: i.qty + 1 } : i);
-                                  }
-                                  return [...prev, { id: found.id, product: found, name: found.nameGu, qty: 1, price: found.price, unit: found.unit }];
-                                });
-                                showToast(`✅ બારકોડથી ઉમેરાયું: ${found.nameGu} (₹${found.price})`);
+                                handlePosAddProductDirect(found, 1, false);
                                 (e.target as HTMLInputElement).value = '';
                               } else {
-                                showToast(`❌ બારકોડ કે આઇટમ '${code}' મળી નથી!`);
+                                showToast(`❌ કોડ કે બારકોડ '${code}' વાળી વસ્તુ મળી નથી!`);
                               }
                             }
                           }
                         }}
-                        className="w-full text-xs font-mono font-bold p-1.5 bg-white border border-amber-400 rounded-md outline-none text-amber-950"
-                        title="બારકોડ સ્કેનર ગનથી સ્કેન કરો અને એન્ટર દબાવો"
+                        className="w-full text-xs font-mono font-bold p-1.5 bg-white border border-amber-400 rounded-md outline-none text-amber-950 placeholder:text-amber-700/60"
+                        title="વસ્તુનો નંબર (દા.ત. 1, 42, 250) અથવા બારકોડ સ્કેન કરી એન્ટર દબાવો"
                       />
                     </div>
 
                     <select
                       id="pos-product-select"
                       value={posSelectedProdId}
-                      onChange={e => setPosSelectedProdId(e.target.value)}
+                      onChange={e => {
+                        setPosSelectedProdId(e.target.value);
+                        setPosSellAsLoose(false);
+                      }}
                       className="w-full text-xs font-bold p-2 bg-white border border-neutral-300 rounded-lg outline-none focus:border-orange-500 focus:ring-1 focus:ring-orange-400"
                     >
-                      <option value="">-- લિસ્ટમાંથી વસ્તુ પસંદ કરો --</option>
-                      {(currentPosItems || []).filter(p => p).map(prod => (
-                        <option key={prod.id} value={prod.id}>
-                          {prod.nameGu} ({prod.nameEn}) - ₹{prod.price} (હાજર સ્ટોક: {prod.stock})
-                        </option>
-                      ))}
+                      <option value="">-- લિસ્ટમાંથી વસ્તુ પસંદ કરો (કોડ #001-#250) --</option>
+                      {(currentPosItems || []).filter(p => p).map((prod, idx) => {
+                        const codeVal = productCodeMap.get(prod.id) || String(idx + 1).padStart(3, '0');
+                        return (
+                          <option key={prod.id} value={prod.id}>
+                            #{codeVal} - {prod.nameGu} ({prod.nameEn}) - ₹{prod.price} (સ્ટોક: {prod.stock})
+                          </option>
+                        );
+                      })}
                     </select>
+
+                    {/* BOX VS LOOSE (છૂટક) SELECTION FOR PACKET/BOX ITEMS */}
+                    {(() => {
+                      const selectedProd = currentPosItems.find(p => p.id === posSelectedProdId);
+                      if (!selectedProd) return null;
+                      const hasBox = Boolean(
+                        selectedProd.hasBoxOption ||
+                        selectedProd.boxPackingQty ||
+                        ['બોક્સ', 'પેકેટ', 'box', 'packet', 'pkt'].some(u => (selectedProd.unit || '').toLowerCase().includes(u.toLowerCase()))
+                      );
+                      if (!hasBox) return null;
+                      const boxPacking = selectedProd.boxPackingQty || 10;
+                      const loosePrice = typeof selectedProd.loosePrice === 'number' && selectedProd.loosePrice > 0
+                        ? selectedProd.loosePrice
+                        : Math.max(1, Math.round(selectedProd.price / boxPacking));
+                      const looseUnit = selectedProd.looseUnit || 'નંગ';
+
+                      return (
+                        <div className="bg-amber-100/70 p-1.5 rounded-lg border border-amber-300 flex items-center justify-between gap-1 text-[11px] font-bold">
+                          <span className="text-amber-950 font-black">વેચાણ પ્રકાર:</span>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => setPosSellAsLoose(false)}
+                              className={`px-2 py-1 rounded-md text-[10.5px] font-black border cursor-pointer transition-colors ${
+                                !posSellAsLoose
+                                  ? 'bg-[#0B1E48] text-white border-blue-900 shadow-2xs'
+                                  : 'bg-white text-neutral-700 border-neutral-300 hover:bg-neutral-100'
+                              }`}
+                            >
+                              📦 આખું {selectedProd.unit || 'બોક્સ'} (₹{selectedProd.price})
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPosSellAsLoose(true)}
+                              className={`px-2 py-1 rounded-md text-[10.5px] font-black border cursor-pointer transition-colors ${
+                                posSellAsLoose
+                                  ? 'bg-emerald-700 text-white border-emerald-800 shadow-2xs'
+                                  : 'bg-white text-neutral-700 border-neutral-300 hover:bg-neutral-100'
+                              }`}
+                            >
+                              ✂️ ૧ છૂટક {looseUnit} (₹{loosePrice})
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                     <div className="flex items-center gap-2">
                       <div className="flex items-center gap-1">
@@ -4949,7 +5215,7 @@ export default function App() {
                         className="flex-1 bg-orange-500 hover:bg-orange-600 text-black text-xs font-black py-1.5 px-3 rounded-lg shadow-2xs flex items-center justify-center gap-1 cursor-pointer"
                       >
                         <Plus className="w-3.5 h-3.5" />
-                        <span>બિલમાં ઉમેરો</span>
+                        <span>{posSellAsLoose ? '✂️ છૂટક બિલમાં ઉમેરો' : '➕ બિલમાં ઉમેરો'}</span>
                       </button>
                     </div>
                   </div>
@@ -5018,7 +5284,15 @@ export default function App() {
                     </p>
                   ) : (
                     posBillItems.map((item, idx) => {
-                      const catalogPrice = item.product?.price;
+                      const isLooseItem = item.id.includes('-loose') || item.name.includes('(છૂટક)');
+                      const boxPacking = item.product?.boxPackingQty || 10;
+                      const catalogPrice = item.product
+                        ? (isLooseItem
+                            ? (typeof item.product.loosePrice === 'number' && item.product.loosePrice > 0
+                                ? item.product.loosePrice
+                                : Math.max(1, Math.round(item.product.price / boxPacking)))
+                            : item.product.price)
+                        : undefined;
                       const isRateChanged = typeof catalogPrice === 'number' && catalogPrice > 0 && item.price !== catalogPrice;
                       return (
                       <div key={item.id} className="p-2 flex items-center justify-between gap-1 text-xs">
@@ -5075,7 +5349,7 @@ export default function App() {
                         </div>
 
                         <span className="font-black text-orange-700 w-16 text-right">
-                          ₹{Number((item.price * item.qty).toFixed(2))}
+                          ₹{Number(fmtFixed(safeNum(item.price) * safeNum(item.qty)))}
                         </span>
 
                         <button
@@ -5187,24 +5461,38 @@ export default function App() {
 
                 {(() => {
                   const activeItemsForSummary = posBillItems.length > 0
-                    ? posBillItems.map(i => ({ price: i.price, qty: i.qty, product: i.product }))
-                    : cart.map(c => ({ price: c.product.price, qty: c.quantity, product: c.product }));
-                  const billSub = Number(activeItemsForSummary.reduce((s, i) => s + i.price * i.qty, 0).toFixed(2));
+                    ? posBillItems.map(i => ({
+                        price: i.price,
+                        qty: i.qty,
+                        product: i.product,
+                        isLoose: i.id.includes('-loose') || i.name.includes('(છૂટક)')
+                      }))
+                    : cart.map(c => ({ price: c.product.price, qty: c.quantity, product: c.product, isLoose: false }));
+                  const billSub = Number(fmtFixed(activeItemsForSummary.reduce((s, i) => s + safeNum(i.price) * safeNum(i.qty), 0)));
                   const rawDisc = posDiscountType === 'pct'
-                    ? (billSub * Math.max(0, Number(posDiscount) || 0)) / 100
-                    : Math.max(0, Number(posDiscount) || 0);
-                  const actualDisc = Number(Math.min(billSub, rawDisc).toFixed(2));
-                  const finalPayable = Math.max(0, Number((billSub - actualDisc).toFixed(2)));
+                    ? (billSub * Math.max(0, safeNum(posDiscount))) / 100
+                    : Math.max(0, safeNum(posDiscount));
+                  const actualDisc = Number(fmtFixed(Math.min(billSub, rawDisc)));
+                  const finalPayable = Math.max(0, Number(fmtFixed(billSub - actualDisc)));
                   const grossProf = activeItemsForSummary.reduce((s, i) => {
                     if (i.product && typeof i.product.costPrice === 'number' && i.product.costPrice > 0) {
-                      return s + ((i.price - i.product.costPrice) * i.qty);
+                      const effectiveCost = getEffectiveCostPrice(i.product, i.isLoose);
+                      return s + ((safeNum(i.price) - effectiveCost) * safeNum(i.qty));
                     }
-                    return s + (i.price * i.qty * 0.1);
+                    return s + (safeNum(i.price) * safeNum(i.qty) * 0.1);
                   }, 0);
-                  const netBillProfit = Number((grossProf - actualDisc).toFixed(2));
+                  const netBillProfit = Number(fmtFixed(grossProf - actualDisc));
                   const rateSavings = activeItemsForSummary.reduce((s, i) => {
-                    if (i.product && typeof i.product.price === 'number' && i.product.price > i.price) {
-                      return s + ((i.product.price - i.price) * i.qty);
+                    if (i.product && typeof i.product.price === 'number') {
+                      const boxPacking = i.product.boxPackingQty || 10;
+                      const expectedPrice = i.isLoose
+                        ? (typeof i.product.loosePrice === 'number' && i.product.loosePrice > 0
+                            ? i.product.loosePrice
+                            : Math.max(1, Math.round(i.product.price / boxPacking)))
+                        : i.product.price;
+                      if (expectedPrice > i.price) {
+                        return s + ((expectedPrice - i.price) * i.qty);
+                      }
                     }
                     return s;
                   }, 0);
@@ -5220,7 +5508,7 @@ export default function App() {
                       {rateSavings > 0 && (
                         <div className="flex items-center justify-between text-[10px] font-bold text-amber-700">
                           <span>ભાવમાં ઓછા કર્યા:</span>
-                          <span>-₹{Number(rateSavings.toFixed(2))}</span>
+                          <span>-₹{Number(fmtFixed(rateSavings))}</span>
                         </div>
                       )}
                       {actualDisc > 0 && (
@@ -6702,6 +6990,117 @@ export default function App() {
                 </div>
               </div>
               
+              {/* ITEM CODE / CRUM NUMBER */}
+              <div className="grid grid-cols-2 gap-2 p-2.5 bg-blue-50/70 border border-blue-200 rounded-xl">
+                <div>
+                  <label className="font-black text-blue-950 text-xs block mb-1">
+                    🏷️ વસ્તુ કોડ / ક્રમ નંબર (Item Code / Serial #)
+                  </label>
+                  <input
+                    type="text"
+                    value={editingItem.itemCode || ''}
+                    onChange={e => setEditingItem({ ...editingItem, itemCode: e.target.value })}
+                    placeholder={`દા.ત. #${productCodeMap.get(editingItem.id) || '042'}`}
+                    className="w-full font-mono font-bold p-1.5 border border-blue-300 rounded-lg outline-none text-xs bg-white text-blue-950"
+                  />
+                  <p className="text-[10px] text-blue-700 font-bold mt-0.5">
+                    ડિફોલ્ટ ક્રમ: #{productCodeMap.get(editingItem.id)}
+                  </p>
+                </div>
+                <div>
+                  <label className="font-bold text-neutral-700 text-xs block mb-1">
+                    બારકોડ (Barcode Gun)
+                  </label>
+                  <input
+                    type="text"
+                    value={editingItem.barcode || ''}
+                    onChange={e => setEditingItem({ ...editingItem, barcode: e.target.value })}
+                    placeholder="દા.ત. 890123456789"
+                    className="w-full font-mono font-bold p-1.5 border border-neutral-300 rounded-lg outline-none text-xs bg-white"
+                  />
+                </div>
+              </div>
+
+              {/* BOX PACKING & LOOSE SELLING OPTION (બોક્સમાંથી છૂટક વેચાણ સેટિંગ્સ) */}
+              <div className="p-3 bg-emerald-50/80 rounded-xl border-2 border-emerald-300 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <label className="font-black text-emerald-950 flex items-center gap-1.5 text-xs">
+                    <span>📦 બોક્સ અને છૂટક વેચાણ (Box vs Loose Selling)</span>
+                  </label>
+                  <label className="flex items-center gap-1.5 cursor-pointer text-xs font-black text-emerald-900 bg-white px-2 py-0.5 rounded-lg border border-emerald-300 shadow-2xs">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(editingItem.hasBoxOption || editingItem.boxPackingQty)}
+                      onChange={e => setEditingItem({ ...editingItem, hasBoxOption: e.target.checked })}
+                      className="w-3.5 h-3.5 accent-emerald-600 cursor-pointer"
+                    />
+                    <span>છૂટક વેચાણ સક્રિય કરો</span>
+                  </label>
+                </div>
+
+                <p className="text-[10.5px] text-emerald-900 font-bold">
+                  જો આ આઇટમ પેકેટ/બોક્સમાં આવે છે અને દુકાને ૧-૧ નંગ છૂટક પણ વેચવી હોય (દા.ત. પેન, પેન્સિલ, રબર, ચોક):
+                </p>
+
+                {(editingItem.hasBoxOption || editingItem.boxPackingQty) && (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 border-t border-emerald-200">
+                    <div>
+                      <label className="text-[10px] font-black text-emerald-950 block mb-0.5">
+                        ૧ બોક્સમાં કેટલા નંગ?
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        value={editingItem.boxPackingQty || ''}
+                        onChange={e => setEditingItem({ ...editingItem, boxPackingQty: Math.max(1, parseInt(e.target.value, 10) || 1) })}
+                        placeholder="દા.ત. 10"
+                        className="w-full font-mono font-bold p-1.5 bg-white border border-emerald-300 rounded-lg outline-none text-xs text-center"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-black text-emerald-950 block mb-0.5">
+                        છૂટક ૧ નંગ વેચાણ ભાવ (₹)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="any"
+                        value={editingItem.loosePrice || ''}
+                        onChange={e => setEditingItem({ ...editingItem, loosePrice: Math.max(0, parseFloat(e.target.value) || 0) })}
+                        placeholder={`દા.ત. ₹${Math.round(editingItem.price / (editingItem.boxPackingQty || 10))}`}
+                        className="w-full font-mono font-bold p-1.5 bg-white border border-emerald-300 rounded-lg outline-none text-xs text-right"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-bold text-neutral-600 block mb-0.5">
+                        છૂટક ૧ નંગ ખરીદ ભાવ (₹)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="any"
+                        value={editingItem.looseCostPrice || ''}
+                        onChange={e => setEditingItem({ ...editingItem, looseCostPrice: Math.max(0, parseFloat(e.target.value) || 0) })}
+                        placeholder="ઓપ્શનલ"
+                        className="w-full font-mono font-bold p-1.5 bg-white border border-neutral-300 rounded-lg outline-none text-xs text-right"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-black text-emerald-950 block mb-0.5">
+                        છૂટક એકમનું નામ
+                      </label>
+                      <input
+                        type="text"
+                        value={editingItem.looseUnit || ''}
+                        onChange={e => setEditingItem({ ...editingItem, looseUnit: e.target.value })}
+                        placeholder="દા.ત. નંગ"
+                        className="w-full font-bold p-1.5 bg-white border border-emerald-300 rounded-lg outline-none text-xs text-center"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
               <div>
                 <label className="font-bold block mb-1 text-neutral-600">હોલસેલ ભાવ / ઓફર વિગત</label>
                 <input
@@ -7867,8 +8266,8 @@ export default function App() {
                 <span>તમે શું કરવા માંગો છો?</span>
               </h4>
               <p className="text-[11px] text-amber-900 font-bold leading-relaxed">
-                જો તમે <b className="text-emerald-700">"Merge (ભેગું કરો)"</b> પસંદ કરશો તો તમારી આજની મહેનત (નવી ૧૦ આઇટમ્સ) સુરક્ષિત રહેશે અને જૂનો બેકઅપ પણ તેની સાથે જોડાઈ જશે.
-                જો <b className="text-red-700">"Overwrite"</b> કરશો તો હાલની બધી વિગતો ભૂસાઈ જશે અને ફક્ત ફાઇલનો ડેટા રહેશે.
+                જો તમે <b className="text-emerald-700">"Merge (સુરક્ષિત જોડાણ - Recommended)"</b> પસંદ કરશો તો તમારો હાલનો લાઈવ સ્ટોક, વેચાણ બિલ અને રોજમેળ સંપૂર્ણ સુરક્ષિત રહેશે — જૂના બેકઅપમાંથી ફક્ત ખૂટતી આઇટમ્સ, બિલ કે ફોટા જ ઉમેરાશે (વેચાયેલો સ્ટોક પાછો પ્લસ નહીં થાય).
+                જો <b className="text-red-700">"Overwrite"</b> કરશો તો હાલનો બધો ડેટા બદલાઈને ફક્ત બેકઅપ ફાઇલ મુજબ થઈ જશે.
               </p>
             </div>
 

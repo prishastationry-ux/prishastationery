@@ -16,6 +16,7 @@ import {
   Trash2
 } from 'lucide-react';
 import { OrderRecord, StoreSettings, PrintJobRecord } from '../types';
+import { fmtFixed, safeNum } from '../lib/numberUtils';
 
 interface OrderTrackingModalProps {
   isOpen: boolean;
@@ -280,7 +281,7 @@ export const OrderTrackingModal: React.FC<OrderTrackingModalProps> = ({
                       <div className="pt-1.5 border-t border-dashed border-neutral-300 space-y-1 text-[10.5px] font-bold text-neutral-600">
                         <div className="flex justify-between">
                           <span>સામાન સબટોટલ:</span>
-                          <span>₹{(order.subtotal || (order.total - (order.deliveryCharge || 0) - (order.platformFee || 0) - (order.packingCharge || 0) - (order.otherFee || 0))).toFixed(2)}</span>
+                          <span>₹{fmtFixed(order.subtotal ?? (safeNum(order.total) - safeNum(order.deliveryCharge) - safeNum(order.platformFee) - safeNum(order.packingCharge) - safeNum(order.otherFee)))}</span>
                         </div>
                         {(order.deliveryCharge || 0) > 0 && (
                           <div className="flex justify-between text-blue-800">

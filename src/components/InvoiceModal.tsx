@@ -11,6 +11,7 @@ import {
   numberToWordsINR
 } from '../lib/invoiceUtils';
 import { calculateGstBreakup, detectHsnAndGst } from '../lib/gstHsnMaster';
+import { fmtFixed, safeNum } from '../lib/numberUtils';
 
 interface InvoiceModalProps {
   order: OrderRecord;
@@ -130,16 +131,18 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
   // Generate self-contained HTML for professional Corporate A4 printing (Tata/Birla/Reliance style)
   const getInvoiceHtmlString = (overrideQr?: string) => {
     const activeQr = overrideQr || effectiveQrCode;
-    const itemsHtml = order.items
+    const itemsHtml = (order.items || [])
       .map((it, idx) => {
+        const itemPrice = safeNum(it.price);
+        const itemQty = safeNum(it.qty, 1);
         const itemHsn = it.hsnCode || detectHsnAndGst(it.name).hsnCode;
-        const itemRate = it.gstRate !== undefined ? it.gstRate : detectHsnAndGst(it.name).gstRate;
-        const lineTotal = Number(it.price * it.qty);
+        const itemRate = it.gstRate !== undefined ? safeNum(it.gstRate) : detectHsnAndGst(it.name).gstRate;
+        const lineTotal = itemPrice * itemQty;
         const unitTaxableRate = (itemRate > 0 && (isCorporateGstMode || isGemPortalMode))
-          ? it.price / (1 + itemRate / 100)
-          : it.price;
+          ? itemPrice / (1 + itemRate / 100)
+          : itemPrice;
         const taxableVal = itemRate > 0 ? lineTotal / (1 + itemRate / 100) : lineTotal;
-        const displayRate = (isCorporateGstMode || isGemPortalMode) ? unitTaxableRate : it.price;
+        const displayRate = (isCorporateGstMode || isGemPortalMode) ? unitTaxableRate : itemPrice;
 
         return `
         <tr style="border-bottom: 1.2px solid #1a1a1a;">
@@ -154,32 +157,32 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                 </td>`
               : ''
           }
-          <td style="border-right: 1.2px solid #1a1a1a; padding: 4px 4px; text-align: center; font-weight: 800;">${it.qty}</td>
-          <td style="border-right: 1.2px solid #1a1a1a; padding: 4px 6px; text-align: right; font-weight: 600;">₹${displayRate.toFixed(2)}</td>
+          <td style="border-right: 1.2px solid #1a1a1a; padding: 4px 4px; text-align: center; font-weight: 800;">${itemQty}</td>
+          <td style="border-right: 1.2px solid #1a1a1a; padding: 4px 6px; text-align: right; font-weight: 600;">₹${fmtFixed(displayRate)}</td>
           ${
             (isCorporateGstMode || isGemPortalMode)
-              ? `<td style="border-right: 1.2px solid #1a1a1a; padding: 4px 5px; text-align: right; font-size: 10px;">₹${taxableVal.toFixed(2)}</td>
+              ? `<td style="border-right: 1.2px solid #1a1a1a; padding: 4px 5px; text-align: right; font-size: 10px;">₹${fmtFixed(taxableVal)}</td>
                  <td style="border-right: 1.2px solid #1a1a1a; padding: 4px 4px; text-align: center; font-size: 10px;">${itemRate}%</td>`
               : ''
           }
-          <td style="padding: 4px 6px; text-align: right; font-weight: 800;">₹${lineTotal.toFixed(2)}</td>
+          <td style="padding: 4px 6px; text-align: right; font-weight: 800;">₹${fmtFixed(lineTotal)}</td>
         </tr>
       `;
       })
       .join('');
 
-    const hsnBreakupRowsHtml = gstBreakup.rows
+    const hsnBreakupRowsHtml = (gstBreakup.rows || [])
       .map(
         r => `
       <tr style="font-weight: 700; border-bottom: 1px solid #1a1a1a;">
         <td style="padding: 3px 4px; border-right: 1px solid #1a1a1a; font-family: monospace;">${r.hsnCode}</td>
         <td style="padding: 3px 4px; border-right: 1px solid #1a1a1a; text-align: left; font-size: 9px;">${r.description}</td>
-        <td style="padding: 3px 4px; border-right: 1px solid #1a1a1a; text-align: right;">₹${r.taxableValue.toFixed(2)}</td>
+        <td style="padding: 3px 4px; border-right: 1px solid #1a1a1a; text-align: right;">₹${fmtFixed(r.taxableValue)}</td>
         <td style="padding: 3px 4px; border-right: 1px solid #1a1a1a;">${r.cgstRate}%</td>
-        <td style="padding: 3px 4px; border-right: 1px solid #1a1a1a; text-align: right;">₹${r.cgstAmount.toFixed(2)}</td>
+        <td style="padding: 3px 4px; border-right: 1px solid #1a1a1a; text-align: right;">₹${fmtFixed(r.cgstAmount)}</td>
         <td style="padding: 3px 4px; border-right: 1px solid #1a1a1a;">${r.sgstRate}%</td>
-        <td style="padding: 3px 4px; border-right: 1px solid #1a1a1a; text-align: right;">₹${r.sgstAmount.toFixed(2)}</td>
-        <td style="padding: 3px 4px; text-align: right; font-weight: 900;">₹${r.totalTax.toFixed(2)}</td>
+        <td style="padding: 3px 4px; border-right: 1px solid #1a1a1a; text-align: right;">₹${fmtFixed(r.sgstAmount)}</td>
+        <td style="padding: 3px 4px; text-align: right; font-weight: 900;">₹${fmtFixed(r.totalTax)}</td>
       </tr>
     `
       )
@@ -629,42 +632,42 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
           </div>
         </div>
         <div class="summary-right">
-          <div>સબટોટલ (Subtotal): <b>₹${Number(order.subtotal).toFixed(2)}</b></div>
+          <div>સબટોટલ (Subtotal): <b>₹${fmtFixed(order.subtotal ?? order.total)}</b></div>
           ${
-            order.discount > 0
-              ? `<div style="color: #b91c1c;">ડિસ્કાઉન્ટ: -₹${Number(order.discount).toFixed(2)}</div>`
+            safeNum(order.discount) > 0
+              ? `<div style="color: #b91c1c;">ડિસ્કાઉન્ટ: -₹${fmtFixed(order.discount)}</div>`
               : ''
           }
           ${
-            (order.deliveryCharge || 0) > 0
-              ? `<div>🚚 ડિલિવરી ચાર્જ (${order.deliveryType === 'cover' ? 'કવર' : `${order.packageWeightKg || 1} KG પાર્સલ`}): <b>+₹${Number(order.deliveryCharge).toFixed(2)}</b></div>`
+            safeNum(order.deliveryCharge) > 0
+              ? `<div>🚚 ડિલિવરી ચાર્જ (${order.deliveryType === 'cover' ? 'કવર' : `${order.packageWeightKg || 1} KG પાર્સલ`}): <b>+₹${fmtFixed(order.deliveryCharge)}</b></div>`
               : (order.deliveryType === 'pickup' ? `<div>🏪 પિકઅપ: <b>₹0 (દુકાનેથી રૂબરૂ)</b></div>` : '')
           }
           ${
-            (order.platformFee || 0) > 0
-              ? `<div>📱 પ્લેટફોર્મ ફી: <b>+₹${Number(order.platformFee).toFixed(2)}</b></div>`
+            safeNum(order.platformFee) > 0
+              ? `<div>📱 પ્લેટફોર્મ ફી: <b>+₹${fmtFixed(order.platformFee)}</b></div>`
               : ''
           }
           ${
-            (order.packingCharge || 0) > 0
-              ? `<div>📦 સુરક્ષિત પેકિંગ ચાર્જ: <b>+₹${Number(order.packingCharge).toFixed(2)}</b></div>`
+            safeNum(order.packingCharge) > 0
+              ? `<div>📦 સુરક્ષિત પેકિંગ ચાર્જ: <b>+₹${fmtFixed(order.packingCharge)}</b></div>`
               : ''
           }
           ${
-            (order.otherFee || 0) > 0
-              ? `<div>🏷️ ${order.otherFeeLabel || 'અન્ય ચાર્જ'}: <b>+₹${Number(order.otherFee).toFixed(2)}</b></div>`
+            safeNum(order.otherFee) > 0
+              ? `<div>🏷️ ${order.otherFeeLabel || 'અન્ય ચાર્જ'}: <b>+₹${fmtFixed(order.otherFee)}</b></div>`
               : ''
           }
           ${
             (isCorporateGstMode || isGemPortalMode)
               ? `
-            <div style="font-size: 10px; color: #374151;">કરપાત્ર રકમ: ₹${gstBreakup.totalTaxableValue.toFixed(2)}</div>
-            <div style="font-size: 10px; color: #374151;">કુલ GST ટેક્સ (CGST+SGST): ₹${gstBreakup.totalTax.toFixed(2)}</div>
+            <div style="font-size: 10px; color: #374151;">કરપાત્ર રકમ: ₹${fmtFixed(gstBreakup.totalTaxableValue)}</div>
+            <div style="font-size: 10px; color: #374151;">કુલ GST ટેક્સ (CGST+SGST): ₹${fmtFixed(gstBreakup.totalTax)}</div>
           `
               : ''
           }
           <div class="grand-total-row">
-            ચૂકવવાપાત્ર રકમ: ₹${Number(order.total).toFixed(2)}
+            ચૂકવવાપાત્ર રકમ: ₹${fmtFixed(order.total)}
           </div>
           <div style="font-size: 10px; margin-top: 1px;">
             સ્થિતિ: <b>${isPendingBill ? '⚠️ બાકી (PENDING)' : '✅ ચૂકતે / જમા (PAID)'}</b> (${order.paymentMode})
@@ -697,12 +700,12 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
             ${hsnBreakupRowsHtml}
             <tr style="font-weight: 900; background: #fafafa; border-top: 1.2px solid #000;">
               <td colspan="2" style="padding: 3px; border-right: 1px solid #000; text-align: center;">કુલ સરવાળો (Total)</td>
-              <td style="padding: 3px; border-right: 1px solid #000; text-align: right;">₹${gstBreakup.totalTaxableValue.toFixed(2)}</td>
+              <td style="padding: 3px; border-right: 1px solid #000; text-align: right;">₹${fmtFixed(gstBreakup.totalTaxableValue)}</td>
               <td style="padding: 3px; border-right: 1px solid #000;">-</td>
-              <td style="padding: 3px; border-right: 1px solid #000; text-align: right;">₹${gstBreakup.totalCgst.toFixed(2)}</td>
+              <td style="padding: 3px; border-right: 1px solid #000; text-align: right;">₹${fmtFixed(gstBreakup.totalCgst)}</td>
               <td style="padding: 3px; border-right: 1px solid #000;">-</td>
-              <td style="padding: 3px; border-right: 1px solid #000; text-align: right;">₹${gstBreakup.totalSgst.toFixed(2)}</td>
-              <td style="padding: 3px; text-align: right;">₹${gstBreakup.totalTax.toFixed(2)}</td>
+              <td style="padding: 3px; border-right: 1px solid #000; text-align: right;">₹${fmtFixed(gstBreakup.totalSgst)}</td>
+              <td style="padding: 3px; text-align: right;">₹${fmtFixed(gstBreakup.totalTax)}</td>
             </tr>
           </tbody>
         </table>
@@ -739,7 +742,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                 </div>
                 ${showUpi ? `<div style="font-size: 9px; margin-top: 1px;">UPI ID: <b>${storeSettings.upiId || '8140430395@apl'}</b></div>` : ''}
                 <div style="font-size: 9px; color: #1f2937;">
-                  ${isPendingBill ? `બાકી રકમ: <b>₹${Number(order.total).toFixed(2)}</b> (Bill: #${order.invoiceNo})` : `ચૂકવણી: <b>${order.paymentMode}</b> • સ્ટેટસ: <b>ચૂકતે (PAID)</b>`}
+                  ${isPendingBill ? `બાકી રકમ: <b>₹${fmtFixed(order.total)}</b> (Bill: #${order.invoiceNo})` : `ચૂકવણી: <b>${order.paymentMode}</b> • સ્ટેટસ: <b>ચૂકતે (PAID)</b>`}
                 </div>
               </div>
             </div>
@@ -890,7 +893,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
         <tr>
           <td>${it.name}</td>
           <td style="text-align: center;">${it.qty}</td>
-          <td style="text-align: right;">₹${(it.qty * it.price).toFixed(2)}</td>
+          <td style="text-align: right;">₹${fmtFixed(safeNum(it.qty, 1) * safeNum(it.price))}</td>
         </tr>
       `).join('')}
     </tbody>
@@ -898,18 +901,18 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
 
   <div class="dashed-line"></div>
 
-  <div class="meta-row"><span>સબટોટલ:</span><span>₹${Number(order.subtotal).toFixed(2)}</span></div>
-  ${order.discount > 0 ? `<div class="meta-row" style="color: red;"><span>ડિસ્કાઉન્ટ:</span><span>-₹${Number(order.discount).toFixed(2)}</span></div>` : ''}
-  ${(order.deliveryCharge || 0) > 0 ? `<div class="meta-row"><span>ડિલિવરી:</span><span>+₹${Number(order.deliveryCharge).toFixed(2)}</span></div>` : ''}
-  ${(order.platformFee || 0) > 0 ? `<div class="meta-row"><span>પ્લેટફોર્મ ફી:</span><span>+₹${Number(order.platformFee).toFixed(2)}</span></div>` : ''}
-  ${(order.packingCharge || 0) > 0 ? `<div class="meta-row"><span>પેકિંગ ચાર્જ:</span><span>+₹${Number(order.packingCharge).toFixed(2)}</span></div>` : ''}
-  ${(order.otherFee || 0) > 0 ? `<div class="meta-row"><span>${order.otherFeeLabel || 'અન્ય ચાર્જ'}:</span><span>+₹${Number(order.otherFee).toFixed(2)}</span></div>` : ''}
+  <div class="meta-row"><span>સબટોટલ:</span><span>₹${fmtFixed(order.subtotal ?? order.total)}</span></div>
+  ${safeNum(order.discount) > 0 ? `<div class="meta-row" style="color: red;"><span>ડિસ્કાઉન્ટ:</span><span>-₹${fmtFixed(order.discount)}</span></div>` : ''}
+  ${safeNum(order.deliveryCharge) > 0 ? `<div class="meta-row"><span>ડિલિવરી:</span><span>+₹${fmtFixed(order.deliveryCharge)}</span></div>` : ''}
+  ${safeNum(order.platformFee) > 0 ? `<div class="meta-row"><span>પ્લેટફોર્મ ફી:</span><span>+₹${fmtFixed(order.platformFee)}</span></div>` : ''}
+  ${safeNum(order.packingCharge) > 0 ? `<div class="meta-row"><span>પેકિંગ ચાર્જ:</span><span>+₹${fmtFixed(order.packingCharge)}</span></div>` : ''}
+  ${safeNum(order.otherFee) > 0 ? `<div class="meta-row"><span>${order.otherFeeLabel || 'અન્ય ચાર્જ'}:</span><span>+₹${fmtFixed(order.otherFee)}</span></div>` : ''}
 
   <div class="double-line"></div>
 
   <div class="meta-row" style="font-size: 13px; font-weight: 900;">
     <span>કુલ રકમ (TOTAL):</span>
-    <span>₹${Number(order.total).toFixed(2)}</span>
+    <span>₹${fmtFixed(order.total)}</span>
   </div>
 
   <div class="meta-row" style="margin-top: 2px;">
@@ -926,7 +929,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
       </div>
       <img src="${activeQr}" class="qr-image" alt="UPI QR" />
       <div style="font-size: 10.5px; font-weight: 900;">
-        સ્કેન કરી ₹${Number(order.total).toFixed(2)} ચૂકવો
+        સ્કેન કરી ₹${fmtFixed(order.total)} ચૂકવો
       </div>
       <div style="font-size: 9px; color: #333;">(GPay / PhonePe / Paytm / BHIM)</div>
     </div>
@@ -1192,9 +1195,9 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
   // WhatsApp Order Receipt Sharing
   const handleWhatsAppShare = () => {
     let itemsText = '';
-    order.items.forEach((item, idx) => {
+    (order.items || []).forEach((item, idx) => {
       const hsnStr = item.hsnCode ? ` [HSN:${item.hsnCode}]` : '';
-      itemsText += `${idx + 1}. *${item.name}*${hsnStr} x ${item.qty} = ₹${(item.price * item.qty).toFixed(2)}\n`;
+      itemsText += `${idx + 1}. *${item.name}*${hsnStr} x ${safeNum(item.qty, 1)} = ₹${fmtFixed(safeNum(item.price) * safeNum(item.qty, 1))}\n`;
     });
 
     const targetMobile = (order.mobile || '').replace(/\D/g, '').slice(-10) || (storeSettings.phone || '').replace(/\D/g, '').slice(-10);
@@ -1209,14 +1212,14 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
       `━━━━━━━━━━━━━━━━━━━━\n` +
       `🛒 *આઇટમ્સ વિગત:*\n${itemsText}` +
       `━━━━━━━━━━━━━━━━━━━━\n` +
-      `💵 *સબટોટલ:* ₹${(order.subtotal || order.total).toFixed(2)}\n` +
-      ((order.discount || 0) > 0 ? `🏷️ *ડિસ્કાઉન્ટ:* -₹${Number(order.discount).toFixed(2)}\n` : '') +
-      ((order.deliveryCharge || 0) > 0 ? `🚚 *ડિલિવરી ચાર્જ:* +₹${Number(order.deliveryCharge).toFixed(2)}\n` : '') +
-      ((order.platformFee || 0) > 0 ? `📱 *પ્લેટફોર્મ ફી:* +₹${Number(order.platformFee).toFixed(2)}\n` : '') +
-      ((order.packingCharge || 0) > 0 ? `📦 *પેકિંગ ચાર્જ:* +₹${Number(order.packingCharge).toFixed(2)}\n` : '') +
-      ((order.otherFee || 0) > 0 ? `🏷️ *${order.otherFeeLabel || 'અન્ય ચાર્જ'}:* +₹${Number(order.otherFee).toFixed(2)}\n` : '') +
-      `🏛️ *કરપાત્ર રકમ (Taxable Value):* ₹${gstBreakup.totalTaxableValue.toFixed(2)}\n` +
-      `🏛️ *CGST:* ₹${gstBreakup.totalCgst.toFixed(2)} | *SGST:* ₹${gstBreakup.totalSgst.toFixed(2)}\n` +
+      `💵 *સબટોટલ:* ₹${fmtFixed(order.subtotal ?? order.total)}\n` +
+      (safeNum(order.discount) > 0 ? `🏷️ *ડિસ્કાઉન્ટ:* -₹${fmtFixed(order.discount)}\n` : '') +
+      (safeNum(order.deliveryCharge) > 0 ? `🚚 *ડિલિવરી ચાર્જ:* +₹${fmtFixed(order.deliveryCharge)}\n` : '') +
+      (safeNum(order.platformFee) > 0 ? `📱 *પ્લેટફોર્મ ફી:* +₹${fmtFixed(order.platformFee)}\n` : '') +
+      (safeNum(order.packingCharge) > 0 ? `📦 *પેકિંગ ચાર્જ:* +₹${fmtFixed(order.packingCharge)}\n` : '') +
+      (safeNum(order.otherFee) > 0 ? `🏷️ *${order.otherFeeLabel || 'અન્ય ચાર્જ'}:* +₹${fmtFixed(order.otherFee)}\n` : '') +
+      `🏛️ *કરપાત્ર રકમ (Taxable Value):* ₹${fmtFixed(gstBreakup.totalTaxableValue)}\n` +
+      `🏛️ *CGST:* ₹${fmtFixed(gstBreakup.totalCgst)} | *SGST:* ₹${fmtFixed(gstBreakup.totalSgst)}\n` +
       `💰 *ચોખ્ખી રકમ (Total Payable):* ₹${order.total}/-\n` +
       `💳 *પેમેન્ટ સ્થિતિ:* ${order.paymentMode} (${order.paymentStatus === 'Paid' ? '✅ ચૂકવેલ' : '⏳ બાકી'})\n` +
       `━━━━━━━━━━━━━━━━━━━━\n` +
@@ -1502,7 +1505,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                     <tr key={idx} className="py-1">
                       <td className="py-0.5 pr-1 font-bold">{it.name}</td>
                       <td className="py-0.5 text-center">{it.qty}</td>
-                      <td className="py-0.5 text-right font-bold">₹{(it.qty * it.price).toFixed(2)}</td>
+                      <td className="py-0.5 text-right font-bold">₹{fmtFixed(safeNum(it.qty, 1) * safeNum(it.price))}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -1512,36 +1515,36 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
 
               <div className="flex justify-between text-[10.5px]">
                 <span>સબટોટલ:</span>
-                <span>₹{Number(order.subtotal).toFixed(2)}</span>
+                <span>₹{fmtFixed(order.subtotal ?? order.total)}</span>
               </div>
-              {order.discount > 0 && (
+              {safeNum(order.discount) > 0 && (
                 <div className="flex justify-between text-[10.5px] text-red-600">
                   <span>ડિસ્કાઉન્ટ:</span>
-                  <span>-₹{Number(order.discount).toFixed(2)}</span>
+                  <span>-₹{fmtFixed(order.discount)}</span>
                 </div>
               )}
-              {(order.deliveryCharge || 0) > 0 && (
+              {safeNum(order.deliveryCharge) > 0 && (
                 <div className="flex justify-between text-[10px] text-blue-800">
                   <span>ડિલિવરી ચાર્જ:</span>
-                  <span>+₹{Number(order.deliveryCharge).toFixed(2)}</span>
+                  <span>+₹{fmtFixed(order.deliveryCharge)}</span>
                 </div>
               )}
-              {(order.platformFee || 0) > 0 && (
+              {safeNum(order.platformFee) > 0 && (
                 <div className="flex justify-between text-[10px] text-indigo-800">
                   <span>પ્લેટફોર્મ ફી:</span>
-                  <span>+₹{Number(order.platformFee).toFixed(2)}</span>
+                  <span>+₹{fmtFixed(order.platformFee)}</span>
                 </div>
               )}
-              {(order.packingCharge || 0) > 0 && (
+              {safeNum(order.packingCharge) > 0 && (
                 <div className="flex justify-between text-[10px] text-emerald-800">
                   <span>પેકિંગ ચાર્જ:</span>
-                  <span>+₹{Number(order.packingCharge).toFixed(2)}</span>
+                  <span>+₹{fmtFixed(order.packingCharge)}</span>
                 </div>
               )}
-              {(order.otherFee || 0) > 0 && (
+              {safeNum(order.otherFee) > 0 && (
                 <div className="flex justify-between text-[10px] text-purple-800">
                   <span>{order.otherFeeLabel || 'અન્ય ચાર્જ'}:</span>
-                  <span>+₹{Number(order.otherFee).toFixed(2)}</span>
+                  <span>+₹{fmtFixed(order.otherFee)}</span>
                 </div>
               )}
 
@@ -1549,7 +1552,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
 
               <div className="flex justify-between text-sm font-black">
                 <span>કુલ રકમ (TOTAL):</span>
-                <span>₹{Number(order.total).toFixed(2)}</span>
+                <span>₹{fmtFixed(order.total)}</span>
               </div>
 
               <div className="flex justify-between text-[10px] text-neutral-600">
@@ -1569,7 +1572,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                     className="w-28 h-28 mx-auto border border-neutral-300 p-0.5 bg-white"
                   />
                   <div className="text-[11px] font-black text-emerald-800">
-                    સ્કેન કરી ₹{Number(order.total).toFixed(2)} ચૂકવો
+                    સ્કેન કરી ₹{fmtFixed(order.total)} ચૂકવો
                   </div>
                   <div className="text-[9px] text-neutral-500">UPI ID: {storeSettings.upiId}</div>
                 </div>
@@ -1812,14 +1815,16 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                 </thead>
                 <tbody>
                   {order.items.map((it, idx) => {
+                    const itemPrice = safeNum(it.price);
+                    const itemQty = safeNum(it.qty, 1);
                     const itemHsn = it.hsnCode || detectHsnAndGst(it.name).hsnCode;
-                    const itemGstRate = it.gstRate !== undefined ? it.gstRate : detectHsnAndGst(it.name).gstRate;
-                    const itemLineTotal = Number(it.price * it.qty);
+                    const itemGstRate = it.gstRate !== undefined ? safeNum(it.gstRate) : detectHsnAndGst(it.name).gstRate;
+                    const itemLineTotal = itemPrice * itemQty;
                     const unitTaxableRate = (itemGstRate > 0 && (isCorporateGstMode || isGemPortalMode))
-                      ? it.price / (1 + itemGstRate / 100)
-                      : it.price;
-                    const itemTaxable = unitTaxableRate * it.qty;
-                    const displayRate = (isCorporateGstMode || isGemPortalMode) ? unitTaxableRate : it.price;
+                      ? itemPrice / (1 + itemGstRate / 100)
+                      : itemPrice;
+                    const itemTaxable = unitTaxableRate * itemQty;
+                    const displayRate = (isCorporateGstMode || isGemPortalMode) ? unitTaxableRate : itemPrice;
 
                     return (
                       <tr key={idx} className="border-b border-black">
@@ -1832,14 +1837,14 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                             {itemHsn}
                           </td>
                         )}
-                        <td className="p-1.5 text-center font-black text-black border-r border-black">{it.qty}</td>
+                        <td className="p-1.5 text-center font-black text-black border-r border-black">{itemQty}</td>
                         <td className="p-1.5 text-right font-medium text-black border-r border-black">
-                          ₹{displayRate.toFixed(2)}
+                          ₹{fmtFixed(displayRate)}
                         </td>
                         {(isCorporateGstMode || isGemPortalMode) && (
                           <>
                             <td className="p-1.5 text-right font-mono text-[10px] text-neutral-800 border-r border-black">
-                              ₹{itemTaxable.toFixed(2)}
+                              ₹{fmtFixed(itemTaxable)}
                             </td>
                             <td className="p-1.5 text-center font-bold text-[10px] border-r border-black">
                               {itemGstRate}%
@@ -1847,7 +1852,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                           </>
                         )}
                         <td className="p-1.5 text-right font-black text-black">
-                          ₹{itemLineTotal.toFixed(2)}
+                          ₹{fmtFixed(itemLineTotal)}
                         </td>
                       </tr>
                     );
@@ -1876,26 +1881,26 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                     </tr>
                   </thead>
                   <tbody>
-                    {gstBreakup.rows.map((r, rIdx) => (
+                    {(gstBreakup.rows || []).map((r, rIdx) => (
                       <tr key={rIdx} className="font-bold border-b border-neutral-200">
                         <td className="p-1 border-r border-black font-mono">{r.hsnCode}</td>
                         <td className="p-1 border-r border-black text-left text-[9px] truncate max-w-[140px]">{r.description}</td>
-                        <td className="p-1 border-r border-black font-mono">₹{r.taxableValue.toFixed(2)}</td>
+                        <td className="p-1 border-r border-black font-mono">₹{fmtFixed(r.taxableValue)}</td>
                         <td className="p-1 border-r border-black">{r.cgstRate}%</td>
-                        <td className="p-1 border-r border-black font-mono">₹{r.cgstAmount.toFixed(2)}</td>
+                        <td className="p-1 border-r border-black font-mono">₹{fmtFixed(r.cgstAmount)}</td>
                         <td className="p-1 border-r border-black">{r.sgstRate}%</td>
-                        <td className="p-1 border-r border-black font-mono">₹{r.sgstAmount.toFixed(2)}</td>
-                        <td className="p-1 font-black font-mono text-blue-900">₹{r.totalTax.toFixed(2)}</td>
+                        <td className="p-1 border-r border-black font-mono">₹{fmtFixed(r.sgstAmount)}</td>
+                        <td className="p-1 font-black font-mono text-blue-900">₹{fmtFixed(r.totalTax)}</td>
                       </tr>
                     ))}
                     <tr className="font-black bg-neutral-100 border-t border-black">
                       <td colSpan={2} className="p-1 border-r border-black text-center">કુલ સરવાળો (Total)</td>
-                      <td className="p-1 border-r border-black font-mono">₹{gstBreakup.totalTaxableValue.toFixed(2)}</td>
+                      <td className="p-1 border-r border-black font-mono">₹{fmtFixed(gstBreakup.totalTaxableValue)}</td>
                       <td className="p-1 border-r border-black">-</td>
-                      <td className="p-1 border-r border-black font-mono">₹{gstBreakup.totalCgst.toFixed(2)}</td>
+                      <td className="p-1 border-r border-black font-mono">₹{fmtFixed(gstBreakup.totalCgst)}</td>
                       <td className="p-1 border-r border-black">-</td>
-                      <td className="p-1 border-r border-black font-mono">₹{gstBreakup.totalSgst.toFixed(2)}</td>
-                      <td className="p-1 font-black font-mono text-blue-900">₹{gstBreakup.totalTax.toFixed(2)}</td>
+                      <td className="p-1 border-r border-black font-mono">₹{fmtFixed(gstBreakup.totalSgst)}</td>
+                      <td className="p-1 font-black font-mono text-blue-900">₹{fmtFixed(gstBreakup.totalTax)}</td>
                     </tr>
                   </tbody>
                 </table>
@@ -1925,44 +1930,44 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
               {/* Right 5 cols: Totals */}
               <div className="col-span-5 p-2 text-right space-y-0.5 bg-white">
                 <div className="font-bold text-black">
-                  સબટોટલ: ₹{Number(order.subtotal).toFixed(2)}
+                  સબટોટલ: ₹{fmtFixed(order.subtotal ?? order.total)}
                 </div>
-                {order.discount > 0 && (
+                {safeNum(order.discount) > 0 && (
                   <div className="font-bold text-red-600">
-                    ડિસ્કાઉન્ટ: -₹{Number(order.discount).toFixed(2)}
+                    ડિસ્કાઉન્ટ: -₹{fmtFixed(order.discount)}
                   </div>
                 )}
-                {(order.deliveryCharge || 0) > 0 ? (
+                {safeNum(order.deliveryCharge) > 0 ? (
                   <div className="text-[11px] font-bold text-blue-800">
-                    🚚 ડિલિવરી: +₹{Number(order.deliveryCharge).toFixed(2)}
+                    🚚 ડિલિવરી: +₹{fmtFixed(order.deliveryCharge)}
                   </div>
                 ) : order.deliveryType === 'pickup' ? (
                   <div className="text-[11px] font-bold text-emerald-800">
                     🏪 પિકઅપ: ₹0.00 (દુકાનેથી રૂબરૂ)
                   </div>
                 ) : null}
-                {(order.platformFee || 0) > 0 && (
+                {safeNum(order.platformFee) > 0 && (
                   <div className="text-[11px] font-bold text-indigo-800">
-                    📱 પ્લેટફોર્મ ફી: +₹{Number(order.platformFee).toFixed(2)}
+                    📱 પ્લેટફોર્મ ફી: +₹{fmtFixed(order.platformFee)}
                   </div>
                 )}
-                {(order.packingCharge || 0) > 0 && (
+                {safeNum(order.packingCharge) > 0 && (
                   <div className="text-[11px] font-bold text-emerald-800">
-                    📦 પેકિંગ ચાર્જ: +₹{Number(order.packingCharge).toFixed(2)}
+                    📦 પેકિંગ ચાર્જ: +₹{fmtFixed(order.packingCharge)}
                   </div>
                 )}
-                {(order.otherFee || 0) > 0 && (
+                {safeNum(order.otherFee) > 0 && (
                   <div className="text-[11px] font-bold text-purple-800">
-                    🏷️ {order.otherFeeLabel || 'અન્ય ચાર્જ'}: +₹{Number(order.otherFee).toFixed(2)}
+                    🏷️ {order.otherFeeLabel || 'અન્ય ચાર્જ'}: +₹{fmtFixed(order.otherFee)}
                   </div>
                 )}
                 {isCorporateGstMode && (
                   <div className="text-[10.5px] text-neutral-700 font-medium">
-                    કુલ કરપાત્ર: ₹{gstBreakup.totalTaxableValue.toFixed(2)} | GST: ₹{gstBreakup.totalTax.toFixed(2)}
+                    કુલ કરપાત્ર: ₹{fmtFixed(gstBreakup.totalTaxableValue)} | GST: ₹{fmtFixed(gstBreakup.totalTax)}
                   </div>
                 )}
                 <div className="text-sm font-black text-black border-t border-black pt-1 mt-1">
-                  કુલ રકમ (Total): ₹{Number(order.total).toFixed(2)}
+                  કુલ રકમ (Total): ₹{fmtFixed(order.total)}
                 </div>
                 <div className="text-[10px] font-bold text-neutral-700">
                   સ્થિતિ: {isPendingBill ? '⚠️ બાકી (Pending)' : '✅ ચૂકતે (Paid)'} ({order.paymentMode})
@@ -2009,7 +2014,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                       )}
                       <div className="text-[9.5px] text-neutral-700 truncate">
                         {isPendingBill ? (
-                          <>બાકી રકમ: <b>₹${Number(order.total).toFixed(2)}</b> (Bill: #{order.invoiceNo})</>
+                          <>બાકી રકમ: <b>₹{fmtFixed(order.total)}</b> (Bill: #{order.invoiceNo})</>
                         ) : (
                           <>ચૂકવણી: <b>{order.paymentMode}</b> • સ્ટેટસ: <b className="text-emerald-700">ચૂકતે (PAID)</b></>
                         )}

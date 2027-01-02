@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { ProductItem } from '../types';
+import { fmtFixed, safeNum } from '../lib/numberUtils';
 import {
   Search,
   X,
@@ -29,8 +30,8 @@ interface PosProductPickerModalProps {
   onClose: () => void;
   products: ProductItem[];
   billItems: PosBillItemEntry[];
-  onAddProduct: (product: ProductItem, qty?: number) => void;
-  onSetProductQty: (product: ProductItem, qty: number) => void;
+  onAddProduct: (product: ProductItem, qty?: number, isLoose?: boolean) => void;
+  onSetProductQty: (product: ProductItem, qty: number, isLoose?: boolean) => void;
   onUpdateItemPrice: (index: number, price: number) => void;
   onSetItemQtyIndex: (index: number, qty: number) => void;
   onRemoveProduct: (productId: string) => void;
@@ -108,27 +109,45 @@ export const PosProductPickerModal: React.FC<PosProductPickerModalProps> = ({
     }
   }, [isOpen]);
 
-  const billByProductId = useMemo(() => {
-    const map = new Map<string, PosBillItemEntry>();
-    billItems.forEach(item => {
-      if (item.product?.id) {
-        map.set(item.product.id, item);
-      }
+  // Master product code map (#001 to #250)
+  const productCodeMap = useMemo(() => {
+    const map = new Map<string, string>();
+    products.forEach((p, idx) => {
+      if (!p) return;
+      const code = p.itemCode?.trim() || (p.itemCodeNum ? String(p.itemCodeNum).padStart(3, '0') : (p.orderIdx ? String(p.orderIdx).padStart(3, '0') : String(idx + 1).padStart(3, '0')));
+      map.set(p.id, code);
     });
     return map;
+  }, [products]);
+
+  // Maps for regular and loose bill items
+  const billItemMaps = useMemo(() => {
+    const regularMap = new Map<string, PosBillItemEntry>();
+    const looseMap = new Map<string, PosBillItemEntry>();
+    billItems.forEach(item => {
+      const pid = item.product?.id || (item.id.includes('-loose') ? item.id.replace('-loose', '') : item.id);
+      if (item.name.includes('(છૂટક)') || item.id.includes('-loose')) {
+        looseMap.set(pid, item);
+      } else {
+        regularMap.set(pid, item);
+      }
+    });
+    return { regularMap, looseMap };
   }, [billItems]);
 
+  // Categories sorted Alphabetically (ABCD ક્રમ) with product counts
   const categories = useMemo(() => {
     const counts = new Map<string, number>();
     products.forEach(p => {
       if (!p || !p.category) return;
       counts.set(p.category, (counts.get(p.category) || 0) + 1);
     });
-    return Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
+    return Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0], 'en', { sensitivity: 'base' }));
   }, [products]);
 
   const filteredProducts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const cleanCodeQ = q.replace(/^#/, '').trim();
     return products.filter(p => {
       if (!p) return false;
       if (selectedCategory !== 'all' && p.category !== selectedCategory) return false;
@@ -139,19 +158,23 @@ export const PosProductPickerModal: React.FC<PosProductPickerModalProps> = ({
 
       if (stockFilter === 'in_stock' && hasNumericStock && stockNum <= 0) return false;
       if (stockFilter === 'low_stock' && (!hasNumericStock || stockNum <= 0 || stockNum > (p.minStockAlert || 5))) return false;
-      if (stockFilter === 'in_bill' && !billByProductId.has(p.id)) return false;
+      if (stockFilter === 'in_bill' && !billItemMaps.regularMap.has(p.id) && !billItemMaps.looseMap.has(p.id)) return false;
 
       if (!q) return true;
+      const pCode = productCodeMap.get(p.id) || '';
       return (
         (p.nameGu || '').toLowerCase().includes(q) ||
         (p.nameEn || '').toLowerCase().includes(q) ||
         (p.category || '').toLowerCase().includes(q) ||
         (p.barcode || '').toLowerCase().includes(q) ||
         (p.id || '').toLowerCase().includes(q) ||
-        (p.badge || '').toLowerCase().includes(q)
+        (p.badge || '').toLowerCase().includes(q) ||
+        pCode.toLowerCase() === cleanCodeQ ||
+        pCode.toLowerCase().includes(cleanCodeQ) ||
+        `#${pCode}`.toLowerCase() === q
       );
     });
-  }, [products, searchQuery, selectedCategory, stockFilter, billByProductId]);
+  }, [products, searchQuery, selectedCategory, stockFilter, billItemMaps, productCodeMap]);
 
   const billTotalQty = useMemo(
     () => billItems.reduce((sum, i) => sum + (Number(i.qty) || 0), 0),
@@ -159,24 +182,31 @@ export const PosProductPickerModal: React.FC<PosProductPickerModalProps> = ({
   );
 
   const billSubtotal = useMemo(
-    () => Number(billItems.reduce((sum, i) => sum + (Number(i.price) || 0) * (Number(i.qty) || 0), 0).toFixed(2)),
+    () => Number(fmtFixed(billItems.reduce((sum, i) => sum + safeNum(i.price) * safeNum(i.qty), 0))),
     [billItems]
   );
 
   const rawDiscountRs = discountType === 'pct'
-    ? (billSubtotal * Math.max(0, Number(discount) || 0)) / 100
-    : Math.max(0, Number(discount) || 0);
-  const actualDiscountRs = Number(Math.min(billSubtotal, rawDiscountRs).toFixed(2));
-  const finalPayable = Math.max(0, Number((billSubtotal - actualDiscountRs).toFixed(2)));
+    ? (billSubtotal * Math.max(0, safeNum(discount))) / 100
+    : Math.max(0, safeNum(discount));
+  const actualDiscountRs = Number(fmtFixed(Math.min(billSubtotal, rawDiscountRs)));
+  const finalPayable = Math.max(0, Number(fmtFixed(billSubtotal - actualDiscountRs)));
   const grossProfit = useMemo(() => {
     return billItems.reduce((s, i) => {
       if (i.product && typeof i.product.costPrice === 'number' && i.product.costPrice > 0) {
-        return s + ((i.price - i.product.costPrice) * i.qty);
+        const isLoose = i.id.includes('-loose') || i.name.includes('(છૂટક)');
+        const boxPacking = safeNum(i.product.boxPackingQty, 10) || 10;
+        const effectiveCost = isLoose
+          ? (typeof i.product.looseCostPrice === 'number' && i.product.looseCostPrice > 0
+              ? i.product.looseCostPrice
+              : i.product.costPrice / boxPacking)
+          : i.product.costPrice;
+        return s + ((safeNum(i.price) - effectiveCost) * safeNum(i.qty));
       }
-      return s + (i.price * i.qty * 0.1);
+      return s + (safeNum(i.price) * safeNum(i.qty) * 0.1);
     }, 0);
   }, [billItems]);
-  const netBillProfit = Number((grossProfit - actualDiscountRs).toFixed(2));
+  const netBillProfit = Number(fmtFixed(grossProfit - actualDiscountRs));
 
   if (!isOpen) return null;
 
@@ -184,16 +214,23 @@ export const PosProductPickerModal: React.FC<PosProductPickerModalProps> = ({
     if (e.key === 'Enter') {
       const code = searchQuery.trim();
       if (!code) return;
+      const cleanCode = code.replace(/^#/, '').trim();
       const exactMatch = products.find(
-        p => p.barcode === code || p.id === code
+        (p, idx) =>
+          p.barcode === code ||
+          p.id === code ||
+          productCodeMap.get(p.id) === cleanCode ||
+          (p.itemCode && p.itemCode.trim() === code) ||
+          String(idx + 1) === cleanCode ||
+          String(idx + 1).padStart(3, '0') === cleanCode
       );
       if (exactMatch) {
-        onAddProduct(exactMatch, 1);
+        onAddProduct(exactMatch, 1, false);
         setSearchQuery('');
         return;
       }
       if (filteredProducts.length === 1) {
-        onAddProduct(filteredProducts[0], 1);
+        onAddProduct(filteredProducts[0], 1, false);
         setSearchQuery('');
       }
     }
@@ -255,12 +292,28 @@ export const PosProductPickerModal: React.FC<PosProductPickerModalProps> = ({
           </div>
         ) : (
           billItems.map((item, idx) => {
-            const catPrice = item.product?.price;
-            const changed = typeof catPrice === 'number' && catPrice > 0 && item.price !== catPrice;
+            const isLoose = item.id.includes('-loose') || item.name.includes('(છૂટક)');
+            const boxPacking = item.product?.boxPackingQty || 10;
+            const defaultCatPrice = item.product
+              ? (isLoose
+                  ? (typeof item.product.loosePrice === 'number' && item.product.loosePrice > 0
+                      ? item.product.loosePrice
+                      : Math.max(1, Math.round(item.product.price / boxPacking)))
+                  : item.product.price)
+              : undefined;
+            const changed = typeof defaultCatPrice === 'number' && defaultCatPrice > 0 && item.price !== defaultCatPrice;
+            const itemCodeVal = item.product?.id ? productCodeMap.get(item.product.id) : undefined;
             return (
               <div key={item.id} className="p-2 flex items-start justify-between gap-1.5 text-xs">
                 <div className="min-w-0 flex-1">
-                  <p className="font-black text-neutral-900 leading-tight line-clamp-1">{item.name}</p>
+                  <div className="flex items-center gap-1">
+                    {itemCodeVal && (
+                      <span className="font-mono text-[9px] bg-[#0B1E48] text-white px-1 py-0.2 rounded font-black shrink-0">
+                        #{itemCodeVal}
+                      </span>
+                    )}
+                    <p className="font-black text-neutral-900 leading-tight line-clamp-1">{item.name}</p>
+                  </div>
                   <div className="flex items-center gap-1 mt-1 flex-wrap">
                     <span className="text-[10px] font-bold text-neutral-500">₹</span>
                     <input
@@ -283,7 +336,7 @@ export const PosProductPickerModal: React.FC<PosProductPickerModalProps> = ({
                         const v = parseInt(e.target.value, 10);
                         if (!isNaN(v) && v > 0) {
                           if (item.product) {
-                            onSetProductQty(item.product, v);
+                            onSetProductQty(item.product, v, isLoose);
                           } else {
                             onSetItemQtyIndex(idx, v);
                           }
@@ -297,11 +350,11 @@ export const PosProductPickerModal: React.FC<PosProductPickerModalProps> = ({
                 </div>
                 <div className="flex flex-col items-end gap-1 shrink-0">
                   <span className="font-black text-orange-700 text-[11.5px]">
-                    ₹{Number((item.price * item.qty).toFixed(2))}
+                    ₹{Number(fmtFixed(safeNum(item.price) * safeNum(item.qty)))}
                   </span>
                   <button
                     type="button"
-                    onClick={() => (item.product?.id ? onRemoveProduct(item.product.id) : onRemoveItemIndex(idx))}
+                    onClick={() => onRemoveItemIndex(idx)}
                     className="text-red-400 hover:text-red-600 cursor-pointer"
                     title="કાઢો"
                   >
@@ -579,31 +632,33 @@ export const PosProductPickerModal: React.FC<PosProductPickerModalProps> = ({
                 </form>
               )}
 
-              {/* Category Pills */}
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              {/* Category Pills - Alphabetical A to Z with #1 to #31 sequence numbers */}
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
                 <button
                   type="button"
                   onClick={() => setSelectedCategory('all')}
                   className={`px-3 py-1 rounded-full text-[11px] font-black whitespace-nowrap border transition-colors cursor-pointer ${
                     selectedCategory === 'all'
-                      ? 'bg-orange-500 text-black border-orange-600'
-                      : 'bg-neutral-50 text-neutral-700 border-neutral-300 hover:bg-orange-50'
+                      ? 'bg-orange-500 text-black border-orange-600 shadow-xs'
+                      : 'bg-neutral-50 text-neutral-700 border-neutral-300 hover:bg-orange-50 font-bold'
                   }`}
                 >
-                  બધી કેટેગરી ({products.length})
+                  🛍️ બધી કેટેગરી ({products.length})
                 </button>
-                {categories.map(([cat, count]) => (
+                {categories.map(([cat, count], idx) => (
                   <button
                     key={cat}
                     type="button"
                     onClick={() => setSelectedCategory(cat)}
-                    className={`px-3 py-1 rounded-full text-[11px] font-bold whitespace-nowrap border transition-colors cursor-pointer ${
+                    className={`px-3 py-1 rounded-full text-[11px] whitespace-nowrap border transition-colors cursor-pointer ${
                       selectedCategory === cat
-                        ? 'bg-orange-500 text-black border-orange-600 font-black'
-                        : 'bg-neutral-50 text-neutral-700 border-neutral-300 hover:bg-orange-50'
+                        ? 'bg-orange-500 text-black border-orange-600 font-black shadow-xs'
+                        : 'bg-neutral-50 text-neutral-700 border-neutral-300 hover:bg-orange-50 font-bold'
                     }`}
                   >
-                    {cat} ({count})
+                    <span className="font-mono text-[10px] text-amber-950 font-black mr-1">#{idx + 1}</span>
+                    <span>✨ {cat}</span>
+                    <span className="text-[10px] opacity-75 ml-1">({count})</span>
                   </button>
                 ))}
               </div>
@@ -633,7 +688,11 @@ export const PosProductPickerModal: React.FC<PosProductPickerModalProps> = ({
               ) : (
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-2.5">
                   {filteredProducts.map(prod => {
-                    const inBill = billByProductId.get(prod.id);
+                    const itemCode = productCodeMap.get(prod.id) || '001';
+                    const inBillRegular = billItemMaps.regularMap.get(prod.id);
+                    const inBillLoose = billItemMaps.looseMap.get(prod.id);
+                    const totalInBill = (inBillRegular ? inBillRegular.qty : 0) + (inBillLoose ? inBillLoose.qty : 0);
+
                     const isService = Boolean(prod.isService) || prod.stock === 'સેવા';
                     const stockNum = typeof prod.stock === 'number' ? prod.stock : Number(prod.stock);
                     const hasNumericStock = !isService && !isNaN(stockNum);
@@ -642,21 +701,27 @@ export const PosProductPickerModal: React.FC<PosProductPickerModalProps> = ({
                     const imgSrc = prod.imageUrl && !brokenImages[prod.id] ? prod.imageUrl : '';
                     const hasMrpDiscount = typeof prod.mrp === 'number' && prod.mrp > prod.price;
 
+                    const hasBoxOrPacket = Boolean(
+                      prod.hasBoxOption ||
+                      prod.boxPackingQty ||
+                      ['બોક્સ', 'પેકેટ', 'box', 'packet', 'pkt'].some(u => (prod.unit || '').toLowerCase().includes(u.toLowerCase()))
+                    );
+                    const boxPacking = prod.boxPackingQty || 10;
+                    const loosePrice = typeof prod.loosePrice === 'number' && prod.loosePrice > 0
+                      ? prod.loosePrice
+                      : Math.max(1, Math.round(prod.price / boxPacking));
+                    const looseUnit = prod.looseUnit || 'નંગ';
+
                     return (
                       <div
                         key={prod.id}
                         className={`bg-white rounded-2xl overflow-hidden flex flex-col transition-all ${
-                          inBill
+                          totalInBill > 0
                             ? 'border-2 border-orange-500 ring-2 ring-orange-200 shadow-md'
                             : 'border border-neutral-200 hover:border-orange-400 hover:shadow-sm'
                         }`}
                       >
-                        <button
-                          type="button"
-                          onClick={() => onAddProduct(prod, 1)}
-                          className="relative w-full aspect-[4/3] bg-neutral-50 border-b border-neutral-100 flex items-center justify-center overflow-hidden cursor-pointer group"
-                          title="ક્લિક કરીને +1 બિલમાં ઉમેરો"
-                        >
+                        <div className="relative w-full aspect-[4/3] bg-neutral-50 border-b border-neutral-100 flex items-center justify-center overflow-hidden group">
                           {imgSrc ? (
                             <img
                               src={imgSrc}
@@ -671,8 +736,14 @@ export const PosProductPickerModal: React.FC<PosProductPickerModalProps> = ({
                             <span className="text-4xl select-none">{prod.icon || '📦'}</span>
                           )}
 
+                          {/* Item Code Badge */}
+                          <span className="absolute top-1.5 left-1.5 bg-[#0B1E48] text-white font-mono text-[9.5px] font-black px-1.5 py-0.5 rounded shadow-sm border border-blue-400">
+                            #{itemCode}
+                          </span>
+
+                          {/* Stock Status Badge */}
                           <span
-                            className={`absolute top-1.5 left-1.5 text-[9.5px] font-black px-1.5 py-0.5 rounded-md border ${
+                            className={`absolute top-1.5 right-1.5 text-[9px] font-black px-1.5 py-0.5 rounded-md border ${
                               isService
                                 ? 'bg-blue-50 text-blue-800 border-blue-200'
                                 : isOutOfStock
@@ -685,19 +756,27 @@ export const PosProductPickerModal: React.FC<PosProductPickerModalProps> = ({
                             {isService ? 'સેવા' : isOutOfStock ? 'સ્ટોક: 0' : `સ્ટોક: ${prod.stock}`}
                           </span>
 
-                          {inBill && (
-                            <span className="absolute top-1.5 right-1.5 bg-orange-500 text-black text-[10px] font-black px-2 py-0.5 rounded-full shadow-sm">
-                              ✓ {inBill.qty}
+                          {totalInBill > 0 && (
+                            <span className="absolute bottom-1.5 left-1.5 bg-orange-500 text-black text-[9.5px] font-black px-2 py-0.5 rounded-full shadow-sm">
+                              ✓ બિલમાં: {totalInBill}
                             </span>
                           )}
 
-                          {isLowStock && !inBill && (
+                          {isLowStock && totalInBill === 0 && (
                             <AlertTriangle className="w-3.5 h-3.5 text-amber-600 absolute bottom-1.5 right-1.5" />
                           )}
-                        </button>
+                        </div>
 
                         <div className="p-2 flex-1 flex flex-col justify-between gap-1.5">
                           <div>
+                            <div className="flex items-center gap-1 mb-0.5">
+                              <span className="font-mono text-[9px] bg-blue-100 text-blue-900 font-bold px-1 rounded">
+                                #{itemCode}
+                              </span>
+                              <span className="text-[9px] font-bold text-neutral-400 truncate">
+                                {prod.category}
+                              </span>
+                            </div>
                             <p className="text-[11.5px] font-black text-neutral-900 leading-snug line-clamp-2">
                               {prod.nameGu}
                             </p>
@@ -729,69 +808,158 @@ export const PosProductPickerModal: React.FC<PosProductPickerModalProps> = ({
                               )}
                             </div>
 
-                            {!inBill ? (
-                              <button
-                                type="button"
-                                onClick={() => onAddProduct(prod, 1)}
-                                className={`w-full py-1.5 rounded-xl text-[11px] font-black flex items-center justify-center gap-1 transition-colors cursor-pointer ${
-                                  isOutOfStock
-                                    ? 'bg-neutral-200 hover:bg-orange-400 text-neutral-800'
-                                    : 'bg-orange-500 hover:bg-orange-600 text-black'
-                                }`}
-                              >
-                                <Plus className="w-3.5 h-3.5" />
-                                <span>બિલમાં ઉમેરો</span>
-                              </button>
-                            ) : (
-                              <div className="space-y-1">
-                                <div className="flex items-center justify-between gap-1 bg-orange-50 border border-orange-400 rounded-xl p-0.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => onSetProductQty(prod, inBill.qty - 1)}
-                                    className="w-6 h-6 bg-white hover:bg-neutral-100 rounded-lg flex items-center justify-center border border-neutral-200 cursor-pointer"
-                                  >
-                                    <Minus className="w-3 h-3" />
-                                  </button>
-                                  <input
-                                    type="number"
-                                    min="1"
-                                    value={inBill.qty}
-                                    onChange={e => {
-                                      const val = parseInt(e.target.value, 10);
-                                      if (!isNaN(val) && val > 0) onSetProductQty(prod, val);
-                                    }}
-                                    className="w-11 text-center text-xs font-black bg-white border border-orange-300 rounded-md py-0.5 outline-none text-neutral-900"
-                                  />
-                                  <button
-                                    type="button"
-                                    onClick={() => onSetProductQty(prod, inBill.qty + 1)}
-                                    className="w-6 h-6 bg-orange-500 hover:bg-orange-600 text-black rounded-lg flex items-center justify-center cursor-pointer"
-                                  >
-                                    <Plus className="w-3 h-3" />
-                                  </button>
-                                </div>
-                                <div className="flex items-center justify-between gap-1">
-                                  <div className="flex items-center gap-1">
-                                    {[5, 10].map(step => (
-                                      <button
-                                        key={step}
-                                        type="button"
-                                        onClick={() => onSetProductQty(prod, inBill.qty + step)}
-                                        className="text-[9px] font-black px-1.5 py-0.5 rounded bg-neutral-100 hover:bg-orange-200 text-neutral-700 border border-neutral-200 cursor-pointer"
-                                      >
-                                        +{step}
-                                      </button>
-                                    ))}
+                            {/* SELLING OPTIONS: BOX VS LOOSE (OR REGULAR) */}
+                            {hasBoxOrPacket ? (
+                              <div className="space-y-1.5 pt-1 border-t border-neutral-100">
+                                {/* Option 1: Full Box / Packet */}
+                                <div className="bg-amber-50/80 p-1.5 rounded-xl border border-amber-200">
+                                  <div className="flex items-center justify-between text-[10px] font-black mb-1 px-0.5">
+                                    <span className="text-amber-950">📦 આખું {prod.unit || 'બોક્સ'}</span>
+                                    <span className="text-orange-700">₹{prod.price}</span>
                                   </div>
-                                  <button
-                                    type="button"
-                                    onClick={() => onRemoveProduct(prod.id)}
-                                    className="text-[9px] font-black text-red-600 hover:text-red-800 px-1 cursor-pointer"
-                                  >
-                                    કાઢો
-                                  </button>
+                                  {!inBillRegular ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => onAddProduct(prod, 1, false)}
+                                      className="w-full py-1 bg-amber-400 hover:bg-amber-500 text-black text-[10.5px] font-black rounded-lg cursor-pointer flex items-center justify-center gap-1 shadow-2xs"
+                                    >
+                                      <Plus className="w-3 h-3" />
+                                      <span>+૧ {prod.unit || 'બોક્સ'} ઉમેરો</span>
+                                    </button>
+                                  ) : (
+                                    <div className="flex items-center justify-between bg-white rounded-lg border border-amber-300 p-0.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => onSetProductQty(prod, inBillRegular.qty - 1, false)}
+                                        className="w-5 h-5 flex items-center justify-center rounded bg-neutral-100 hover:bg-neutral-200 text-neutral-800 cursor-pointer"
+                                      >
+                                        <Minus className="w-3 h-3" />
+                                      </button>
+                                      <span className="text-xs font-black text-amber-950 font-mono px-1">
+                                        {inBillRegular.qty} {prod.unit}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => onSetProductQty(prod, inBillRegular.qty + 1, false)}
+                                        className="w-5 h-5 flex items-center justify-center rounded bg-amber-500 hover:bg-amber-600 text-black cursor-pointer"
+                                      >
+                                        <Plus className="w-3 h-3" />
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+
+                                {/* Option 2: Loose Piece (છૂટક) */}
+                                <div className="bg-emerald-50/80 p-1.5 rounded-xl border border-emerald-200">
+                                  <div className="flex items-center justify-between text-[10px] font-black mb-1 px-0.5">
+                                    <span className="text-emerald-950">✂️ છૂટક ({boxPacking} પૈકી ૧)</span>
+                                    <div className="flex items-center gap-1">
+                                      {typeof prod.costPrice === 'number' && prod.costPrice > 0 && (
+                                        <span className="text-[8.5px] font-bold text-rose-700 bg-rose-50 border border-rose-200 px-1 rounded">
+                                          ખ:₹{Number(fmtFixed(safeNum(prod.looseCostPrice) > 0 ? prod.looseCostPrice : safeNum(prod.costPrice) / Math.max(1, boxPacking)))}
+                                        </span>
+                                      )}
+                                      <span className="text-emerald-700 font-black">₹{loosePrice}</span>
+                                    </div>
+                                  </div>
+                                  {!inBillLoose ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => onAddProduct(prod, 1, true)}
+                                      className="w-full py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-[10.5px] font-black rounded-lg cursor-pointer flex items-center justify-center gap-1 shadow-2xs"
+                                    >
+                                      <Plus className="w-3 h-3" />
+                                      <span>+૧ છૂટક {looseUnit} ઉમેરો</span>
+                                    </button>
+                                  ) : (
+                                    <div className="flex items-center justify-between bg-white rounded-lg border border-emerald-300 p-0.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => onSetProductQty(prod, inBillLoose.qty - 1, true)}
+                                        className="w-5 h-5 flex items-center justify-center rounded bg-neutral-100 hover:bg-neutral-200 text-neutral-800 cursor-pointer"
+                                      >
+                                        <Minus className="w-3 h-3" />
+                                      </button>
+                                      <span className="text-xs font-black text-emerald-950 font-mono px-1">
+                                        {inBillLoose.qty} {looseUnit}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => onSetProductQty(prod, inBillLoose.qty + 1, true)}
+                                        className="w-5 h-5 flex items-center justify-center rounded bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
+                                      >
+                                        <Plus className="w-3 h-3" />
+                                      </button>
+                                    </div>
+                                  )}
                                 </div>
                               </div>
+                            ) : (
+                              /* Standard Item Add / Quantity Controls */
+                              !inBillRegular ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onAddProduct(prod, 1, false)}
+                                  className={`w-full py-1.5 rounded-xl text-[11px] font-black flex items-center justify-center gap-1 transition-colors cursor-pointer ${
+                                    isOutOfStock
+                                      ? 'bg-neutral-200 hover:bg-orange-400 text-neutral-800'
+                                      : 'bg-orange-500 hover:bg-orange-600 text-black'
+                                  }`}
+                                >
+                                  <Plus className="w-3.5 h-3.5" />
+                                  <span>બિલમાં ઉમેરો</span>
+                                </button>
+                              ) : (
+                                <div className="space-y-1">
+                                  <div className="flex items-center justify-between gap-1 bg-orange-50 border border-orange-400 rounded-xl p-0.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => onSetProductQty(prod, inBillRegular.qty - 1, false)}
+                                      className="w-6 h-6 bg-white hover:bg-neutral-100 rounded-lg flex items-center justify-center border border-neutral-200 cursor-pointer"
+                                    >
+                                      <Minus className="w-3 h-3" />
+                                    </button>
+                                    <input
+                                      type="number"
+                                      min="1"
+                                      value={inBillRegular.qty}
+                                      onChange={e => {
+                                        const val = parseInt(e.target.value, 10);
+                                        if (!isNaN(val) && val > 0) onSetProductQty(prod, val, false);
+                                      }}
+                                      className="w-11 text-center text-xs font-black bg-white border border-orange-300 rounded-md py-0.5 outline-none text-neutral-900"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => onSetProductQty(prod, inBillRegular.qty + 1, false)}
+                                      className="w-6 h-6 bg-orange-500 hover:bg-orange-600 text-black rounded-lg flex items-center justify-center cursor-pointer"
+                                    >
+                                      <Plus className="w-3 h-3" />
+                                    </button>
+                                  </div>
+                                  <div className="flex items-center justify-between gap-1">
+                                    <div className="flex items-center gap-1">
+                                      {[5, 10].map(step => (
+                                        <button
+                                          key={step}
+                                          type="button"
+                                          onClick={() => onSetProductQty(prod, inBillRegular.qty + step, false)}
+                                          className="text-[9px] font-black px-1.5 py-0.5 rounded bg-neutral-100 hover:bg-orange-200 text-neutral-700 border border-neutral-200 cursor-pointer"
+                                        >
+                                          +{step}
+                                        </button>
+                                      ))}
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => onSetProductQty(prod, 0, false)}
+                                      className="text-[9px] font-black text-red-600 hover:text-red-800 px-1 cursor-pointer"
+                                    >
+                                      કાઢો
+                                    </button>
+                                  </div>
+                                </div>
+                              )
                             )}
                           </div>
                         </div>

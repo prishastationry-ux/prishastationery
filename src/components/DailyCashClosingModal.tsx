@@ -16,6 +16,7 @@ import {
   RotateCcw
 } from 'lucide-react';
 import { OrderRecord, ExpenseRecord, RojmelEntry, StoreSettings } from '../types';
+import { fmtFixed, safeNum } from '../lib/numberUtils';
 
 interface DailyCashClosingModalProps {
   isOpen: boolean;
@@ -195,30 +196,30 @@ export const DailyCashClosingModal: React.FC<DailyCashClosingModalProps> = ({
       cashDifference === 0
         ? '✅ તાળો એકદમ પરફેક્ટ (₹0 તફાવત)'
         : cashDifference > 0
-        ? `⚠️ ગલ્લામાં વધુ રોકડ: +₹${cashDifference.toFixed(2)}`
-        : `❌ ગલ્લામાં ખૂટતી રોકડ (Short): -₹${Math.abs(cashDifference).toFixed(2)}`;
+        ? `⚠️ ગલ્લામાં વધુ રોકડ: +₹${fmtFixed(cashDifference)}`
+        : `❌ ગલ્લામાં ખૂટતી રોકડ (Short): -₹${fmtFixed(Math.abs(safeNum(cashDifference)))}`;
 
     const text =
       `🏪 *${storeSettings.storeNameGu || 'પ્રિશા સ્ટેશનરી'} - દૈનિક ગલ્લા બંધ હિસાબ*\n` +
       `📅 *તારીખ:* ${selectedDate}\n` +
       `━━━━━━━━━━━━━━━━━━━━\n` +
-      `💵 *સવારની ઓપનિંગ સિલક:* ₹${openingCash.toFixed(2)}\n` +
-      `🛒 *આજનું કુલ વેચાણ:* ₹${totalSales.toFixed(2)} (${dayOrders.length} બિલ્સ)\n` +
-      `  • રોકડા વેચાણ (Cash): ₹${cashSales.toFixed(2)}\n` +
-      `  • ઓનલાઇન / UPI: ₹${upiSales.toFixed(2)}\n` +
-      `  • ઉધાર વેચાણ (Credit): ₹${creditSales.toFixed(2)}\n` +
+      `💵 *સવારની ઓપનિંગ સિલક:* ₹${fmtFixed(openingCash)}\n` +
+      `🛒 *આજનું કુલ વેચાણ:* ₹${fmtFixed(totalSales)} (${dayOrders.length} બિલ્સ)\n` +
+      `  • રોકડા વેચાણ (Cash): ₹${fmtFixed(cashSales)}\n` +
+      `  • ઓનલાઇન / UPI: ₹${fmtFixed(upiSales)}\n` +
+      `  • ઉધાર વેચાણ (Credit): ₹${fmtFixed(creditSales)}\n` +
       `━━━━━━━━━━━━━━━━━━━━\n` +
       `📊 *૪-તરફી હિસાબ વિભાજન (Segregated Streams):*\n` +
-      `  📦 વસ્તુ વેચાણ (Stationery): ₹${dayStationerySales.toFixed(2)} (${dayStationeryOrders.length} ઓર્ડર્સ)\n` +
-      `  📄 ડૉક્યુમેન્ટ પ્રિન્ટ (Print/Xerox): ₹${dayDocSales.toFixed(2)} (${dayDocOrders.length} ઓર્ડર્સ)\n` +
-      `  🏪 કાઉન્ટર બિલિંગ (Counter POS): ₹${dayCounterSales.toFixed(2)} (${dayCounterOrders.length} બિલ્સ)\n` +
-      `  🏦 બેંક કરન્ટ એકાઉન્ટ જમા (UPI): ₹${upiSales.toFixed(2)}\n` +
+      `  📦 વસ્તુ વેચાણ (Stationery): ₹${fmtFixed(dayStationerySales)} (${dayStationeryOrders.length} ઓર્ડર્સ)\n` +
+      `  📄 ડૉક્યુમેન્ટ પ્રિન્ટ (Print/Xerox): ₹${fmtFixed(dayDocSales)} (${dayDocOrders.length} ઓર્ડર્સ)\n` +
+      `  🏪 કાઉન્ટર બિલિંગ (Counter POS): ₹${fmtFixed(dayCounterSales)} (${dayCounterOrders.length} બિલ્સ)\n` +
+      `  🏦 બેંક કરન્ટ એકાઉન્ટ જમા (UPI): ₹${fmtFixed(upiSales)}\n` +
       `━━━━━━━━━━━━━━━━━━━━\n` +
-      `📥 *અન્ય આવક (Rojmel):* ₹${rojmelCashIn.toFixed(2)}\n` +
-      `💸 *દુકાન ખર્ચ / જાવક:* ₹${(totalCashExpenses + rojmelCashOut).toFixed(2)}\n` +
+      `📥 *અન્ય આવક (Rojmel):* ₹${fmtFixed(rojmelCashIn)}\n` +
+      `💸 *દુકાન ખર્ચ / જાવક:* ₹${fmtFixed(safeNum(totalCashExpenses) + safeNum(rojmelCashOut))}\n` +
       `━━━━━━━━━━━━━━━━━━━━\n` +
-      `💰 *ગલ્લામાં હોવી જોઈતી રોકડ:* ₹${expectedCashInHand.toFixed(2)}\n` +
-      `🖐️ *હાજર ગણેલી ભૌતિક રોકડ:* ₹${countedPhysicalCash.toFixed(2)}\n` +
+      `💰 *ગલ્લામાં હોવી જોઈતી રોકડ:* ₹${fmtFixed(expectedCashInHand)}\n` +
+      `🖐️ *હાજર ગણેલી ભૌતિક રોકડ:* ₹${fmtFixed(countedPhysicalCash)}\n` +
       `📊 *સ્થિતિ:* ${diffText}\n` +
       `━━━━━━━━━━━━━━━━━━━━\n` +
       `📝 *નોટોની ગણતરી (Denominations):*\n` +
@@ -325,25 +326,25 @@ export const DailyCashClosingModal: React.FC<DailyCashClosingModalProps> = ({
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             <div className="bg-slate-900 text-white p-3 rounded-xl border border-slate-800">
               <div className="text-[11px] text-slate-300 font-bold">🛒 આજનું કુલ વેચાણ</div>
-              <div className="text-lg sm:text-xl font-black text-amber-400 mt-1">₹{totalSales.toFixed(2)}</div>
+              <div className="text-lg sm:text-xl font-black text-amber-400 mt-1">₹{fmtFixed(totalSales)}</div>
               <div className="text-[10px] text-slate-400 mt-0.5">{dayOrders.length} બિલ્સ નોંધાયા</div>
             </div>
 
             <div className="bg-emerald-900 text-white p-3 rounded-xl border border-emerald-800">
               <div className="text-[11px] text-emerald-200 font-bold">💵 રોકડ આવક (Cash)</div>
-              <div className="text-lg sm:text-xl font-black text-emerald-300 mt-1">₹{cashSales.toFixed(2)}</div>
+              <div className="text-lg sm:text-xl font-black text-emerald-300 mt-1">₹{fmtFixed(cashSales)}</div>
               <div className="text-[10px] text-emerald-300/80 mt-0.5">+₹{rojmelCashIn} અન્ય રોજમેળ</div>
             </div>
 
             <div className="bg-blue-900 text-white p-3 rounded-xl border border-blue-800">
               <div className="text-[11px] text-blue-200 font-bold">📱 ઓનલાઇન / UPI</div>
-              <div className="text-lg sm:text-xl font-black text-cyan-300 mt-1">₹{upiSales.toFixed(2)}</div>
+              <div className="text-lg sm:text-xl font-black text-cyan-300 mt-1">₹{fmtFixed(upiSales)}</div>
               <div className="text-[10px] text-blue-300/80 mt-0.5">સીધા બેંક એકાઉન્ટમાં</div>
             </div>
 
             <div className="bg-red-900 text-white p-3 rounded-xl border border-red-800">
               <div className="text-[11px] text-red-200 font-bold">💸 રોકડ ખર્ચ / જાવક</div>
-              <div className="text-lg sm:text-xl font-black text-red-300 mt-1">₹{(totalCashExpenses + rojmelCashOut).toFixed(2)}</div>
+              <div className="text-lg sm:text-xl font-black text-red-300 mt-1">₹{fmtFixed(safeNum(totalCashExpenses) + safeNum(rojmelCashOut))}</div>
               <div className="text-[10px] text-red-300/80 mt-0.5">{dayExpenses.length} ખર્ચ નોંધાયા</div>
             </div>
           </div>
@@ -365,7 +366,7 @@ export const DailyCashClosingModal: React.FC<DailyCashClosingModalProps> = ({
                 <div className="text-[11px] text-amber-200 font-bold flex items-center gap-1">
                   <span>📦 વસ્તુ વેચાણ</span>
                 </div>
-                <div className="text-base font-black text-amber-300 mt-0.5">₹{dayStationerySales.toFixed(2)}</div>
+                <div className="text-base font-black text-amber-300 mt-0.5">₹{fmtFixed(dayStationerySales)}</div>
                 <div className="text-[10px] text-amber-200/70">{dayStationeryOrders.length} ઓનલાઇન ઓર્ડર</div>
               </div>
 
@@ -374,7 +375,7 @@ export const DailyCashClosingModal: React.FC<DailyCashClosingModalProps> = ({
                 <div className="text-[11px] text-blue-200 font-bold flex items-center gap-1">
                   <span>📄 ડૉક્યુમેન્ટ પ્રિન્ટ</span>
                 </div>
-                <div className="text-base font-black text-cyan-300 mt-0.5">₹{dayDocSales.toFixed(2)}</div>
+                <div className="text-base font-black text-cyan-300 mt-0.5">₹{fmtFixed(dayDocSales)}</div>
                 <div className="text-[10px] text-blue-200/70">{dayDocOrders.length} ઝેરોક્ષ/પ્રિન્ટ</div>
               </div>
 
@@ -383,7 +384,7 @@ export const DailyCashClosingModal: React.FC<DailyCashClosingModalProps> = ({
                 <div className="text-[11px] text-emerald-200 font-bold flex items-center gap-1">
                   <span>🏪 કાઉન્ટર બિલિંગ</span>
                 </div>
-                <div className="text-base font-black text-emerald-300 mt-0.5">₹{dayCounterSales.toFixed(2)}</div>
+                <div className="text-base font-black text-emerald-300 mt-0.5">₹{fmtFixed(dayCounterSales)}</div>
                 <div className="text-[10px] text-emerald-200/70">{dayCounterOrders.length} દુકાન બિલ્સ</div>
               </div>
 
@@ -392,7 +393,7 @@ export const DailyCashClosingModal: React.FC<DailyCashClosingModalProps> = ({
                 <div className="text-[11px] text-purple-200 font-bold flex items-center gap-1">
                   <span>🏦 બેંક / કરન્ટ ખાતું</span>
                 </div>
-                <div className="text-base font-black text-purple-300 mt-0.5">₹{upiSales.toFixed(2)}</div>
+                <div className="text-base font-black text-purple-300 mt-0.5">₹{fmtFixed(upiSales)}</div>
                 <div className="text-[10px] text-purple-200/70">UPI / ઓનલાઇન જમા</div>
               </div>
             </div>
@@ -411,33 +412,33 @@ export const DailyCashClosingModal: React.FC<DailyCashClosingModalProps> = ({
               <div className="space-y-1.5 text-xs">
                 <div className="flex justify-between py-1 border-b border-neutral-200">
                   <span className="text-neutral-600 font-bold">સવારની ઓપનિંગ સિલક:</span>
-                  <span className="font-black text-neutral-900">+₹{openingCash.toFixed(2)}</span>
+                  <span className="font-black text-neutral-900">+₹{fmtFixed(openingCash)}</span>
                 </div>
                 <div className="flex justify-between py-1 border-b border-neutral-200">
                   <span className="text-neutral-600 font-bold">આજનું કાઉન્ટર રોકડ વેચાણ (Cash):</span>
-                  <span className="font-black text-emerald-700">+₹{cashSales.toFixed(2)}</span>
+                  <span className="font-black text-emerald-700">+₹{fmtFixed(cashSales)}</span>
                 </div>
                 {rojmelCashIn > 0 && (
                   <div className="flex justify-between py-1 border-b border-neutral-200">
                     <span className="text-neutral-600 font-bold">રોજમેળ / ખાતા જમા આવક:</span>
-                    <span className="font-black text-emerald-700">+₹{rojmelCashIn.toFixed(2)}</span>
+                    <span className="font-black text-emerald-700">+₹{fmtFixed(rojmelCashIn)}</span>
                   </div>
                 )}
                 {totalCashExpenses > 0 && (
                   <div className="flex justify-between py-1 border-b border-neutral-200">
                     <span className="text-neutral-600 font-bold">આજના રોકડા દુકાન ખર્ચ:</span>
-                    <span className="font-black text-red-600">-₹{totalCashExpenses.toFixed(2)}</span>
+                    <span className="font-black text-red-600">-₹{fmtFixed(totalCashExpenses)}</span>
                   </div>
                 )}
                 {rojmelCashOut > 0 && (
                   <div className="flex justify-between py-1 border-b border-neutral-200">
                     <span className="text-neutral-600 font-bold">રોજમેળ / ખાતા ઉધાર જાવક:</span>
-                    <span className="font-black text-red-600">-₹{rojmelCashOut.toFixed(2)}</span>
+                    <span className="font-black text-red-600">-₹{fmtFixed(rojmelCashOut)}</span>
                   </div>
                 )}
                 <div className="flex justify-between py-1.5 bg-amber-100/80 px-2 rounded-lg font-black text-amber-950 border border-amber-300">
                   <span>ગલ્લામાં હોવી જોઈતી રોકડ (Expected):</span>
-                  <span className="text-sm">₹{expectedCashInHand.toFixed(2)}</span>
+                  <span className="text-sm">₹{fmtFixed(expectedCashInHand)}</span>
                 </div>
               </div>
 
@@ -459,8 +460,8 @@ export const DailyCashClosingModal: React.FC<DailyCashClosingModalProps> = ({
                     {cashDifference === 0
                       ? '✅ તાળો એકદમ પરફેક્ટ મળ્યો (₹0 તફાવત)'
                       : cashDifference > 0
-                      ? `⚠️ ગલ્લામાં વધુ રોકડ છે: +₹${cashDifference.toFixed(2)}`
-                      : `❌ ગલ્લામાં રોકડ ખૂટે છે (Short): -₹${Math.abs(cashDifference).toFixed(2)}`}
+                      ? `⚠️ ગલ્લામાં વધુ રોકડ છે: +₹${fmtFixed(cashDifference)}`
+                      : `❌ ગલ્લામાં રોકડ ખૂટે છે (Short): -₹${fmtFixed(Math.abs(safeNum(cashDifference)))}`}
                   </span>
                 </div>
               </div>

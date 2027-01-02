@@ -23,6 +23,7 @@ import {
   Briefcase
 } from 'lucide-react';
 import { RojmelEntry, KhataAccount, KhataTransaction, StoreSettings } from '../types';
+import { fmtFixed, safeNum } from '../lib/numberUtils';
 import * as XLSX from 'xlsx';
 
 interface RojmelKhataModalProps {
@@ -368,28 +369,28 @@ export const RojmelKhataModal: React.FC<RojmelKhataModalProps> = ({
           <div className="bg-emerald-950/80 p-2.5 rounded-xl border border-emerald-500/50">
             <span className="text-[11px] font-bold text-emerald-400">આજની કુલ આવક (જમા)</span>
             <div className="text-xl sm:text-2xl font-black text-emerald-300 font-mono mt-0.5">
-              ₹{todayAavak.toFixed(2)}
+              ₹{fmtFixed(todayAavak)}
             </div>
           </div>
 
           <div className="bg-rose-950/80 p-2.5 rounded-xl border border-rose-500/50">
             <span className="text-[11px] font-bold text-rose-400">આજની કુલ જાવક (ઉધાર/ખર્ચ)</span>
             <div className="text-xl sm:text-2xl font-black text-rose-300 font-mono mt-0.5">
-              ₹{todayJavak.toFixed(2)}
+              ₹{fmtFixed(todayJavak)}
             </div>
           </div>
 
           <div className="bg-amber-950/80 p-2.5 rounded-xl border border-amber-500/50">
             <span className="text-[11px] font-bold text-amber-400">ગ્રાહકો પાસેથી લેવાના (બાકી)</span>
             <div className="text-xl sm:text-2xl font-black text-amber-300 font-mono mt-0.5">
-              ₹{totalCustomerReceivable.toFixed(2)}
+              ₹{fmtFixed(totalCustomerReceivable)}
             </div>
           </div>
 
           <div className="bg-blue-950/80 p-2.5 rounded-xl border border-blue-500/50">
             <span className="text-[11px] font-bold text-blue-400">વેપારીઓને ચૂકવવાના (સ્ટોક)</span>
             <div className="text-xl sm:text-2xl font-black text-blue-300 font-mono mt-0.5">
-              ₹{totalSupplierPayable.toFixed(2)}
+              ₹{fmtFixed(totalSupplierPayable)}
             </div>
           </div>
         </div>
@@ -682,7 +683,7 @@ export const RojmelKhataModal: React.FC<RojmelKhataModalProps> = ({
                     📅 {dateFilterMode === 'all' ? 'બધી જ તારીખોની' : dateFilterMode === 'yesterday' ? `ગઈકાલ (${yesterdayFormatted}) ની` : dateFilterMode === 'today' ? `આજ (${todayFormatted}) ની` : `તારીખ ${formattedSelectedDate} ની`} તમામ આવક-જાવક એન્ટ્રીઓ ({filteredRojmel.length}):
                   </span>
                   <span className="font-mono text-amber-400 text-sm">
-                    પુરાંત (નેટ બેલેન્સ): ₹{todayNetBalance.toFixed(2)}
+                    પુરાંત (નેટ બેલેન્સ): ₹{fmtFixed(todayNetBalance)}
                   </span>
                 </div>
 
@@ -741,10 +742,10 @@ export const RojmelKhataModal: React.FC<RojmelKhataModalProps> = ({
                               </span>
                             </td>
                             <td className="p-2.5 text-right font-mono font-black text-emerald-700 text-sm">
-                              {entry.type === 'aavak' ? `₹${entry.amount.toFixed(2)}` : '-'}
+                              {entry.type === 'aavak' ? `₹${fmtFixed(entry.amount)}` : '-'}
                             </td>
                             <td className="p-2.5 text-right font-mono font-black text-rose-700 text-sm">
-                              {entry.type === 'javak' ? `₹${entry.amount.toFixed(2)}` : '-'}
+                              {entry.type === 'javak' ? `₹${fmtFixed(entry.amount)}` : '-'}
                             </td>
                             <td className="p-2.5 text-center">
                               <div className="flex items-center justify-center gap-1.5">
@@ -898,10 +899,10 @@ export const RojmelKhataModal: React.FC<RojmelKhataModalProps> = ({
                                     : 'text-emerald-500'
                                 }`}
                               >
-                                ₹{Math.abs(acc.balance).toFixed(2)}
+                                ₹{fmtFixed(Math.abs(safeNum(acc.balance)))}
                               </div>
                               <div className={`text-[10px] font-bold ${selectedAccountId === acc.id ? 'text-blue-100' : 'text-neutral-500'}`}>
-                                {acc.balance > 0 ? '(લેવાના)' : acc.balance < 0 ? '(આપવાના)' : '(ક્લિયર)'}
+                                {safeNum(acc.balance) > 0 ? '(લેવાના)' : safeNum(acc.balance) < 0 ? '(આપવાના)' : '(ક્લિયર)'}
                               </div>
                             </div>
 
@@ -935,7 +936,7 @@ export const RojmelKhataModal: React.FC<RojmelKhataModalProps> = ({
                                     type: 'khata_account',
                                     id: acc.id,
                                     title: acc.name,
-                                    subtitle: `પ્રકાર: ${acc.type === 'customer' ? 'ગ્રાહક' : 'વેપારી'}, બાકી રકમ: ₹${Math.abs(acc.balance).toFixed(2)}`
+                                    subtitle: `પ્રકાર: ${acc.type === 'customer' ? 'ગ્રાહક' : 'વેપારી'}, બાકી રકમ: ₹${fmtFixed(Math.abs(safeNum(acc.balance)))}`
                                   });
                                 }}
                                 className={`w-9 h-9 flex items-center justify-center rounded-xl text-xs cursor-pointer transition shadow-2xs ${
@@ -979,10 +980,10 @@ export const RojmelKhataModal: React.FC<RojmelKhataModalProps> = ({
                             <Edit2 className="w-3.5 h-3.5" />
                             <span>✏️ એડિટ વિગત</span>
                           </button>
-                          {selectedAccount.balance > 0 && selectedAccount.phone && (
+                          {safeNum(selectedAccount.balance) > 0 && selectedAccount.phone && (
                             <a
                               href={`https://wa.me/91${selectedAccount.phone.replace(/\D/g, '')}?text=${encodeURIComponent(
-                                `નમસ્તે ${selectedAccount.name} જી, પ્રિશા સ્ટેશનરીમાંથી આપનું ઉધાર ખાતાનું બાકી લેણું ₹${selectedAccount.balance.toFixed(2)} છે. કૃપા કરીને અનુકૂળતા મુજબ ચૂકવણી કરવા નમ્ર વિનંતી. આભાર!`
+                                `નમસ્તે ${selectedAccount.name} જી, પ્રિશા સ્ટેશનરીમાંથી આપનું ઉધાર ખાતાનું બાકી લેણું ₹${fmtFixed(selectedAccount.balance)} છે. કૃપા કરીને અનુકૂળતા મુજબ ચૂકવણી કરવા નમ્ર વિનંતી. આભાર!`
                               )}`}
                               target="_blank"
                               rel="noopener noreferrer"
@@ -999,7 +1000,7 @@ export const RojmelKhataModal: React.FC<RojmelKhataModalProps> = ({
                                 type: 'khata_account',
                                 id: selectedAccount.id,
                                 title: selectedAccount.name,
-                                subtitle: `પ્રકાર: ${selectedAccount.type === 'customer' ? 'ગ્રાહક' : 'વેપારી'}, બાકી રકમ: ₹${Math.abs(selectedAccount.balance).toFixed(2)}`
+                                subtitle: `પ્રકાર: ${selectedAccount.type === 'customer' ? 'ગ્રાહક' : 'વેપારી'}, બાકી રકમ: ₹${fmtFixed(Math.abs(safeNum(selectedAccount.balance)))}`
                               });
                             }}
                             className="bg-red-500/20 text-red-300 hover:bg-red-600 hover:text-white px-2.5 py-1 rounded-lg text-xs font-black cursor-pointer transition border border-red-500/40"
@@ -1016,10 +1017,10 @@ export const RojmelKhataModal: React.FC<RojmelKhataModalProps> = ({
                       <div className="sm:text-right bg-black/30 p-2.5 px-3.5 rounded-xl border border-white/10 shrink-0">
                         <span className="text-[11px] text-blue-200 font-bold block">ચોખ્ખી બાકી રકમ (Balance)</span>
                         <div className="text-2xl font-black text-amber-300 font-mono mt-0.5">
-                          ₹{Math.abs(selectedAccount.balance).toFixed(2)}
+                          ₹{fmtFixed(Math.abs(safeNum(selectedAccount.balance)))}
                         </div>
                         <span className="text-[11px] text-neutral-300 font-bold block mt-0.5">
-                          {selectedAccount.balance > 0 ? '⚠️ લેવાના બાકી' : selectedAccount.balance < 0 ? '📌 આપવાના બાકી' : '✅ હિસાબ ક્લિયર'}
+                          {safeNum(selectedAccount.balance) > 0 ? '⚠️ લેવાના બાકી' : safeNum(selectedAccount.balance) < 0 ? '📌 આપવાના બાકી' : '✅ હિસાબ ક્લિયર'}
                         </span>
                       </div>
                     </div>
@@ -1136,13 +1137,13 @@ export const RojmelKhataModal: React.FC<RojmelKhataModalProps> = ({
                                     </span>
                                   </td>
                                   <td className="p-2.5 text-right font-mono text-emerald-700 font-black text-sm">
-                                    {t.type === 'jama' ? `₹${t.amount.toFixed(2)}` : '-'}
+                                    {t.type === 'jama' ? `₹${fmtFixed(t.amount)}` : '-'}
                                   </td>
                                   <td className="p-2.5 text-right font-mono text-rose-700 font-black text-sm">
-                                    {t.type === 'udhar' ? `₹${t.amount.toFixed(2)}` : '-'}
+                                    {t.type === 'udhar' ? `₹${fmtFixed(t.amount)}` : '-'}
                                   </td>
                                   <td className="p-2.5 text-right font-mono font-black text-neutral-900 text-sm">
-                                    ₹{Math.abs(t.balanceAfter).toFixed(2)}
+                                    ₹{fmtFixed(Math.abs(safeNum(t.balanceAfter)))}
                                   </td>
                                   <td className="p-2.5 text-center">
                                     <div className="flex items-center justify-center gap-1">
@@ -1150,7 +1151,7 @@ export const RojmelKhataModal: React.FC<RojmelKhataModalProps> = ({
                                         type="button"
                                         onClick={() => setEditingTx({
                                           id: t.id,
-                                          amount: t.amount.toString(),
+                                          amount: String(safeNum(t.amount)),
                                           description: t.description || '',
                                           accountId: t.accountId
                                         })}
@@ -1165,7 +1166,7 @@ export const RojmelKhataModal: React.FC<RojmelKhataModalProps> = ({
                                           setConfirmDeleteTarget({
                                             type: 'khata_transaction',
                                             id: t.id,
-                                            title: `વ્યવહાર: ${t.type === 'jama' ? 'જમા' : 'ઉધાર'} ₹${t.amount.toFixed(2)}`,
+                                            title: `વ્યવહાર: ${t.type === 'jama' ? 'જમા' : 'ઉધાર'} ₹${fmtFixed(t.amount)}`,
                                             subtitle: `તારીખ: ${t.date}, વિગત: ${t.description || '-'}, ખાતું: ${t.accountName}`,
                                             extraId: t.accountId
                                           });

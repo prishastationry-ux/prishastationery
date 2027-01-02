@@ -1067,7 +1067,7 @@ export const XeroxOrderWidget: React.FC<XeroxOrderWidgetProps> = ({
                         <div className="min-w-0">
                           <p className="text-xs font-black text-emerald-950 truncate">{file.name}</p>
                           <p className="text-[10px] text-emerald-700 font-bold">
-                            {(file.size / 1024).toFixed(1)} KB
+                            {(Number.isFinite(Number(file.size)) ? Number(file.size) / 1024 : 0).toFixed(1)} KB
                           </p>
                         </div>
                       </div>

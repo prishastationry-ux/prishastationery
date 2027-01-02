@@ -35,6 +35,18 @@ export interface ProductItem {
   discountPercent?: number; // ડિસ્કાઉન્ટ % (MRP પર)
   createdAt?: number;
   updatedAt?: number;
+
+  // Item Code / Sequence numbering (ક્રમ #1 થી #250)
+  itemCode?: string; // e.g. "042" or "PS-042"
+  itemCodeNum?: number; // e.g. 42
+
+  // Box vs Loose / Chutak Selling Option (બોક્સમાંથી છૂટક વેચાણ)
+  hasBoxOption?: boolean; // બોક્સ અને છૂટક બંને રીતે વેચાય છે?
+  boxPackingQty?: number; // ૧ બોક્સમાં કેટલા નંગ? (દા.ત. 10 કે 20)
+  loosePrice?: number; // છૂટક ૧ નંગનો ભાવ (દા.ત. ₹10)
+  looseCostPrice?: number; // છૂટક ૧ નંગનો ખરીદ ભાવ
+  boxUnit?: string; // e.g. "બોક્સ", "પેકેટ"
+  looseUnit?: string; // e.g. "નંગ"
 }
 
 export interface CartItem {
@@ -58,6 +70,10 @@ export interface BillItem {
   fileDataUrl?: string;
   fileName?: string;
   fileSize?: number;
+  itemCode?: string; // e.g. "#042"
+  isLoose?: boolean; // છૂટક વેચેલ છે?
+  boxQty?: number;
+  looseQty?: number;
 }
 
 export interface OrderRecord {
@@ -113,6 +129,7 @@ export interface OrderRecord {
   taluka?: string;
   village?: string;
   pincode?: string;
+  updatedAt?: number;
 }
 
 export interface StoryWidget {

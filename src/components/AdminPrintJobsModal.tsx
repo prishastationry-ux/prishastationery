@@ -32,6 +32,7 @@ import { collection, onSnapshot } from 'firebase/firestore';
 import { db, auth, isAdminAuthUser } from '../lib/firebase';
 import { CustomerUploadQrModal } from './CustomerUploadQrModal';
 import { PrintJobRecord, PrintJobFile, StoreSettings, OrderRecord, BillItem } from '../types';
+import { fmtFixed, safeNum } from '../lib/numberUtils';
 import {
   getFileFromCloudStorage,
   getFileFromStorage,
@@ -528,7 +529,7 @@ export const AdminPrintJobsModal: React.FC<AdminPrintJobsModalProps> = ({
       itemsText += `\n• ડિસ્કાઉન્ટ: -₹${discountAmount}`;
     }
 
-    const msg = `*પ્રીશા સ્ટેશનરી & પ્રિન્ટિંગ શૉપ*\n----------------------------------\n*પ્રિન્ટ ઓર્ડર બિલ:* #${job.jobNo}\n*ગ્રાહક:* ${job.customerName}\n*મોબાઇલ:* ${job.mobile}\n----------------------------------\n${itemsText}\n----------------------------------\n*કુલ ચૂકવવાપાત્ર રકમ: ₹${finalTotal.toFixed(2)}*\n\n*UPI ID for Payment:* ${storeSettings.upiId || '9723712381@okbizaxis'}\nઆભાર! 🙏`;
+    const msg = `*પ્રીશા સ્ટેશનરી & પ્રિન્ટિંગ શૉપ*\n----------------------------------\n*પ્રિન્ટ ઓર્ડર બિલ:* #${job.jobNo}\n*ગ્રાહક:* ${job.customerName}\n*મોબાઇલ:* ${job.mobile}\n----------------------------------\n${itemsText}\n----------------------------------\n*કુલ ચૂકવવાપાત્ર રકમ: ₹${fmtFixed(finalTotal)}*\n\n*UPI ID for Payment:* ${storeSettings.upiId || '9723712381@okbizaxis'}\nઆભાર! 🙏`;
 
     window.open(`https://wa.me/91${job.mobile}?text=${encodeURIComponent(msg)}`, '_blank');
     showToast('📲 WhatsApp બિલ મેસેજ ખુલી ગયો!');
@@ -1032,11 +1033,11 @@ export const AdminPrintJobsModal: React.FC<AdminPrintJobsModalProps> = ({
                                   className="w-16 text-xs font-black text-neutral-900 focus:outline-none"
                                 />
                               </div>
-                              {file.pages && file.pages > 1 && currentPrice > 0 && (
-                                <span className="text-[9.5px] font-bold text-neutral-500 mt-0.5">
-                                  ₹{(currentPrice / (file.pages * (file.copies || 1))).toFixed(1)}/પેજ
-                                </span>
-                              )}
+                                {file.pages && file.pages > 1 && safeNum(currentPrice) > 0 && (
+                                  <span className="text-[9.5px] font-bold text-neutral-500 mt-0.5">
+                                    ₹{fmtFixed(safeNum(currentPrice) / Math.max(1, safeNum(file.pages, 1) * safeNum(file.copies, 1)), 1)}/પેજ
+                                  </span>
+                                )}
                             </div>
                           </div>
                         </div>
@@ -1130,13 +1131,13 @@ export const AdminPrintJobsModal: React.FC<AdminPrintJobsModalProps> = ({
                     <div className="flex items-center justify-between border-t border-neutral-200 pt-3">
                       <div>
                         <p className="text-xs text-neutral-500 font-bold">
-                          સબટોટલ: ₹{subtotal.toFixed(2)}
+                          સબટોટલ: ₹{fmtFixed(subtotal)}
                         </p>
                       </div>
                       <div className="text-right">
                         <span className="text-xs font-bold text-neutral-500 mr-2">કુલ બિલ રકમ:</span>
                         <span className="text-lg sm:text-xl font-black text-orange-700">
-                          ₹{finalTotal.toFixed(2)}
+                          ₹{fmtFixed(finalTotal)}
                         </span>
                       </div>
                     </div>

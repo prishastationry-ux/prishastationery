@@ -81,7 +81,7 @@ export function getItemReviewStats(item: ProductItem): ItemReviewStats {
 
   return {
     rating,
-    ratingFormatted: rating.toFixed(1),
+    ratingFormatted: (Number.isFinite(Number(rating)) ? Number(rating) : 4.9).toFixed(1),
     reviewCount,
     isPopular: isPopularItem || isBestsellerBadge
   };
