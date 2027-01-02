@@ -25,6 +25,7 @@ import {
   MapPin,
   Clock,
   User,
+  Users,
   Plus,
   Minus,
   Check,
@@ -93,6 +94,7 @@ import { StockPopupModal } from './components/StockPopupModal';
 import { AddStockBatchModal } from './components/AddStockBatchModal';
 import { PosProductPickerModal } from './components/PosProductPickerModal';
 import { BusinessReportsModal, ReportTab } from './components/BusinessReportsModal';
+import { CustomerHistoryModal } from './components/CustomerHistoryModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { getItemReviewStats } from './utils/reviewHelper';
@@ -328,6 +330,8 @@ export default function App() {
   // Business Reports & Bazaar Market Print Sheet Modal State
   const [showBusinessReportsModal, setShowBusinessReportsModal] = useState<boolean>(false);
   const [businessReportsInitialTab, setBusinessReportsInitialTab] = useState<ReportTab>('sales');
+  const [showCustomerHistoryModal, setShowCustomerHistoryModal] = useState<boolean>(false);
+  const [customerHistoryInitialQuery, setCustomerHistoryInitialQuery] = useState<string>('');
   const [selectedStatsYear, setSelectedStatsYear] = useState<string>(() => {
     return `cal:${new Date().getFullYear()}`;
   });
@@ -1234,6 +1238,8 @@ export default function App() {
         else if (showShopRentModal) setShowShopRentModal(false);
         else if (showStockPopupModal) setShowStockPopupModal(false);
         else if (showBusinessReportsModal) setShowBusinessReportsModal(false);
+        else if (activeInvoiceOrder) setActiveInvoiceOrder(null);
+        else if (showCustomerHistoryModal) setShowCustomerHistoryModal(false);
         else if (showGemBillModal) setShowGemBillModal(false);
         else if (showMultiQuotationModal) setShowMultiQuotationModal(false);
         else if (showStoreSettingsModal) setShowStoreSettingsModal(false);
@@ -1258,7 +1264,6 @@ export default function App() {
         else if (showWelcomeModal) setShowWelcomeModal(false);
         else if (showPasswordModal) setShowPasswordModal(false);
         else if (showPrishaLoginModal) setShowPrishaLoginModal(false);
-        else if (activeInvoiceOrder) setActiveInvoiceOrder(null);
         else if (isCartDrawerOpen) setIsCartDrawerOpen(false);
       }
     };
@@ -1566,6 +1571,7 @@ export default function App() {
     setIsAdminUnlocked(false);
     setActiveTab('customer');
     setShowSettingsModal(false);
+    setShowCustomerHistoryModal(false);
     showToast('🔒 લૉગઆઉટ સફળ! (ગ્રાહક મોડ ચાલુ છે)');
   };
 
@@ -3061,6 +3067,53 @@ export default function App() {
       }
     ]);
     showToast(`➕ "${name.trim()}" બિલમાં ઉમેરાઈ!`);
+  };
+
+  // Repeat a customer's historical order straight into Counter POS (Admin-only)
+  const handleRepeatOrderToPos = (order: OrderRecord) => {
+    if (!isAdminUnlocked) return;
+    const rebuiltItems = (order.items || [])
+      .filter(it => it && it.name && safeNum(it.qty) > 0)
+      .map((it, idx) => {
+        const cleanBaseName = String(it.name || '').replace(/\s*\(છૂટક\)\s*$/g, '').trim().toLowerCase();
+        const isLoose = Boolean(it.isLoose) || String(it.name || '').includes('(છૂટક)');
+        const matchedProd = currentPosItems.find(
+          p =>
+            (it.productId && p.id === it.productId) ||
+            (it.itemCode && String(p.itemCode || '') === String(it.itemCode)) ||
+            p.nameGu.trim().toLowerCase() === cleanBaseName ||
+            p.nameEn.trim().toLowerCase() === cleanBaseName
+        );
+        const targetId = matchedProd
+          ? (isLoose ? `${matchedProd.id}-loose` : matchedProd.id)
+          : (it.id || `repeat-${Date.now()}-${idx}`);
+
+        return {
+          id: targetId,
+          product: matchedProd,
+          name: it.name,
+          qty: Math.max(1, Math.round(safeNum(it.qty))),
+          price: safeNum(it.price),
+          unit: it.unit || (matchedProd ? (isLoose ? matchedProd.looseUnit || 'નંગ' : matchedProd.unit) : 'નંગ'),
+        };
+      });
+
+    if (rebuiltItems.length === 0) {
+      showToast('⚠️ આ ઓર્ડરમાં કોઈ આઇટમ મળી નથી.');
+      return;
+    }
+
+    setPosBillItems(rebuiltItems);
+    const custName = String(order.customerName || '').trim();
+    if (custName && custName.toLowerCase() !== 'happy customer') {
+      setPosCustomerName(custName);
+    }
+    if (order.mobile && String(order.mobile).trim()) {
+      setPosCustomerMobile(String(order.mobile).trim());
+    }
+    setShowCustomerHistoryModal(false);
+    setShowPosPickerModal(true);
+    showToast(`🔁 બિલ #${order.invoiceNo} ની ${rebuiltItems.length} વસ્તુઓ POS માં લોડ થઈ!`);
   };
 
   const handlePosAddCustomItem = (e: React.FormEvent) => {
@@ -4873,6 +4926,22 @@ export default function App() {
                 <span>📑 વેચાણ & બજાર રિપોર્ટ</span>
               </button>
 
+              {/* 10C. 👥 ગ્રાહક મેન્યુ & મોબાઇલ હિસ્ટ્રી (ફક્ત એડમિન લોગિન) */}
+              {isAdminUnlocked && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomerHistoryInitialQuery('');
+                    setShowCustomerHistoryModal(true);
+                  }}
+                  className="bg-slate-900 hover:bg-slate-800 text-amber-300 px-3 py-1.5 rounded-xl text-xs font-black flex items-center gap-1.5 shadow-2xs cursor-pointer transition-all active:scale-95 border border-slate-700"
+                  title="મોબાઇલ નંબર કે નામથી ગ્રાહકના જૂના બિલ, ડિસ્કાઉન્ટ અને બાકી હિસાબ જુઓ (ફક્ત એડમિન)"
+                >
+                  <Users className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span>👥 ગ્રાહક હિસ્ટ્રી (મોબાઇલ સર્ચ)</span>
+                </button>
+              )}
+
               {/* 11. 📊 Excel રિપોર્ટ */}
               <button
                 type="button"
@@ -5493,13 +5562,29 @@ export default function App() {
                   onChange={e => setPosCustomerName(e.target.value)}
                   className="w-full text-xs font-bold p-2 border border-neutral-300 rounded-lg outline-none focus:border-blue-700"
                 />
-                <input
-                  type="tel"
-                  placeholder="મોબાઇલ નંબર (Mobile No)"
-                  value={posCustomerMobile}
-                  onChange={e => setPosCustomerMobile(e.target.value)}
-                  className="w-full text-xs font-bold p-2 border border-neutral-300 rounded-lg outline-none focus:border-blue-700"
-                />
+                <div className="flex gap-1.5">
+                  <input
+                    type="tel"
+                    placeholder="મોબાઇલ નંબર (Mobile No)"
+                    value={posCustomerMobile}
+                    onChange={e => setPosCustomerMobile(e.target.value)}
+                    className="flex-1 min-w-0 text-xs font-bold p-2 border border-neutral-300 rounded-lg outline-none focus:border-blue-700"
+                  />
+                  {isAdminUnlocked && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCustomerHistoryInitialQuery(posCustomerMobile.trim() || posCustomerName.trim());
+                        setShowCustomerHistoryModal(true);
+                      }}
+                      className="px-2.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-amber-300 rounded-lg text-[11px] font-black shrink-0 cursor-pointer flex items-center gap-1"
+                      title="આ ગ્રાહકના જૂના બિલ અને હિસાબ જુઓ"
+                    >
+                      <Users className="w-3.5 h-3.5" />
+                      <span>હિસ્ટ્રી</span>
+                    </button>
+                  )}
+                </div>
 
                 <div className="grid grid-cols-3 gap-1.5">
                   {(['Cash', 'UPI', 'બાકી (Credit)'] as const).map(mode => (
@@ -8620,6 +8705,23 @@ export default function App() {
           storeFileSlug={storeFileSlug}
           showToast={showToast}
           initialTab={businessReportsInitialTab}
+        />
+      )}
+
+      {/* ADMIN-ONLY CUSTOMER HISTORY & MOBILE SEARCH MODAL */}
+      {isAdminUnlocked && showCustomerHistoryModal && (
+        <CustomerHistoryModal
+          isOpen={showCustomerHistoryModal}
+          onClose={() => setShowCustomerHistoryModal(false)}
+          orders={currentOrders}
+          khataAccounts={currentKhataAccounts}
+          khataTransactions={currentKhataTransactions}
+          storeSettings={activeStoreSettings}
+          storeLabel={currentStoreLabel}
+          onViewInvoice={(order) => setActiveInvoiceOrder(order)}
+          onRepeatOrder={handleRepeatOrderToPos}
+          showToast={showToast}
+          initialSearchQuery={customerHistoryInitialQuery}
         />
       )}
       {/* CUSTOMER-VIEW-STYLE POS PRODUCT PICKER POPUP */}
