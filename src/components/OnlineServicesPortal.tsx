@@ -627,9 +627,11 @@ export const OnlineServicesPortal: React.FC<OnlineServicesPortalProps> = ({
 
             <button
               onClick={onNavigateBack}
-              className="text-neutral-400 hover:text-white p-2 rounded-xl hover:bg-white/10 transition-colors cursor-pointer"
+              className="bg-white/15 hover:bg-red-600 text-white px-2.5 py-1.5 rounded-xl transition-colors cursor-pointer flex items-center gap-1 text-xs font-black"
+              title="બંધ કરો"
             >
-              <X className="w-6 h-6" />
+              <X className="w-5 h-5" />
+              <span className="hidden sm:inline">બંધ કરો</span>
             </button>
           </div>
         </div>
@@ -1889,14 +1891,24 @@ export const OnlineServicesPortal: React.FC<OnlineServicesPortalProps> = ({
       {deleteConfirmState && deleteConfirmState.isOpen && (
         <div className="fixed inset-0 bg-black/75 z-[100] flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl p-5 max-w-sm w-full border-2 border-red-600 shadow-2xl space-y-4 animate-in fade-in zoom-in duration-150">
-            <div className="flex items-center gap-3 text-red-600">
-              <div className="w-10 h-10 rounded-full bg-red-100 flex items-center justify-center font-black">
-                <Trash2 className="w-5 h-5 text-red-600" />
+            <div className="flex items-center justify-between gap-3 text-red-600">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-full bg-red-100 flex items-center justify-center font-black">
+                  <Trash2 className="w-5 h-5 text-red-600" />
+                </div>
+                <div>
+                  <h3 className="font-black text-sm text-neutral-900">ડિલીટ કરવાની પુષ્ટિ કરો</h3>
+                  <p className="text-[10px] text-neutral-500 font-bold">આ રેકોર્ડ કાયમી ડિલીટ થશે</p>
+                </div>
               </div>
-              <div>
-                <h3 className="font-black text-sm text-neutral-900">ડિલીટ કરવાની પુષ્ટિ કરો</h3>
-                <p className="text-[10px] text-neutral-500 font-bold">આ રેકોર્ડ કાયમી ડિલીટ થશે</p>
-              </div>
+              <button
+                type="button"
+                onClick={() => setDeleteConfirmState(null)}
+                className="w-8 h-8 rounded-full bg-neutral-100 hover:bg-red-100 text-neutral-700 flex items-center justify-center cursor-pointer"
+                title="બંધ કરો"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
             <p className="text-xs font-bold text-neutral-700 bg-red-50 p-2.5 rounded-xl border border-red-200">
               શું તમે <b>"{deleteConfirmState.title}"</b> રેકોર્ડમાંથી ડિલીટ કરવા માંગો છો?

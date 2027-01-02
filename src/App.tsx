@@ -1223,7 +1223,8 @@ export default function App() {
         e.preventDefault();
         setShowDailyCashClosingModal(true);
       } else if (e.key === 'Escape') {
-        if (showPosPickerModal) setShowPosPickerModal(false);
+        if (stockBatchProduct) setStockBatchProduct(null);
+        else if (showPosPickerModal) setShowPosPickerModal(false);
         else if (showDailyCashClosingModal) setShowDailyCashClosingModal(false);
         else if (showCaAuditModal) setShowCaAuditModal(false);
         else if (showRojmelModal) setShowRojmelModal(false);
@@ -1231,6 +1232,32 @@ export default function App() {
         else if (showPrintJobsModal) setShowPrintJobsModal(false);
         else if (showBankCurrentAccountModal) setShowBankCurrentAccountModal(false);
         else if (showShopRentModal) setShowShopRentModal(false);
+        else if (showStockPopupModal) setShowStockPopupModal(false);
+        else if (showBusinessReportsModal) setShowBusinessReportsModal(false);
+        else if (showGemBillModal) setShowGemBillModal(false);
+        else if (showMultiQuotationModal) setShowMultiQuotationModal(false);
+        else if (showStoreSettingsModal) setShowStoreSettingsModal(false);
+        else if (showBillSettingsModal) setShowBillSettingsModal(false);
+        else if (showSettingsModal) setShowSettingsModal(false);
+        else if (showTrashModal) setShowTrashModal(false);
+        else if (showTrackingModal) setShowTrackingModal(false);
+        else if (showChangePasswordModal) setShowChangePasswordModal(false);
+        else if (showBannerEditModal) setShowBannerEditModal(false);
+        else if (showMultiPlatformSyncModal) setShowMultiPlatformSyncModal(false);
+        else if (showCustomerUploadQrModal) setShowCustomerUploadQrModal(false);
+        else if (editingItem) setEditingItem(null);
+        else if (editingOrder) setEditingOrder(null);
+        else if (isAddingNewItem) setIsAddingNewItem(false);
+        else if (viewingScreenshot) setViewingScreenshot(null);
+        else if (viewingOrderFile) {
+          setViewingOrderFile(null);
+          setOrderFileBlobUrl(null);
+        } else if (selectedProductForModal) setSelectedProductForModal(null);
+        else if (pendingImportData) setPendingImportData(null);
+        else if (securityModalState) setSecurityModalState(null);
+        else if (showWelcomeModal) setShowWelcomeModal(false);
+        else if (showPasswordModal) setShowPasswordModal(false);
+        else if (showPrishaLoginModal) setShowPrishaLoginModal(false);
         else if (activeInvoiceOrder) setActiveInvoiceOrder(null);
         else if (isCartDrawerOpen) setIsCartDrawerOpen(false);
       }
@@ -1238,7 +1265,7 @@ export default function App() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [showPosPickerModal, showDailyCashClosingModal, showCaAuditModal, showRojmelModal, showOnlineOrdersModal, showPrintJobsModal, showBankCurrentAccountModal, showShopRentModal, activeInvoiceOrder, isCartDrawerOpen]);
+  });
 
   // Convert File to Base64
   const fileToBase64 = (file: File): Promise<string> => {
@@ -4667,7 +4694,6 @@ export default function App() {
                   onClick={() => {
                     const next = !storeSettings.maintenanceEnabled;
                     updateStoreSettings({ maintenanceEnabled: next });
-                    showToast(next ? '🛠️ મેન્ટેનન્સ ચાલુ કર્યું (ગ્રાહક માટે પોર્ટલ બંધ)' : '✅ મેન્ટેનન્સ બંધ કર્યું (ગ્રાહક માટે પોર્ટલ લાઈવ ચાલુ)');
                   }}
                   className={`px-3.5 py-2 rounded-xl text-xs font-black shadow-md flex items-center gap-1.5 cursor-pointer border-2 transition-all ${
                     storeSettings.maintenanceEnabled
@@ -7381,9 +7407,25 @@ export default function App() {
       {/* 11. BANNER TEXT EDIT MODAL */}
       {/* ========================================================================= */}
       {showBannerEditModal && (
-        <div className="fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-3">
-          <div className="bg-white rounded-2xl p-5 max-w-md w-full border-2 border-black shadow-2xl space-y-3">
-            <h3 className="font-black text-sm text-neutral-900">🖼️ બેનર ટેક્સ્ટ એડિટ કરો</h3>
+        <div
+          className="fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-3"
+          onClick={() => setShowBannerEditModal(false)}
+        >
+          <div
+            className="bg-white rounded-2xl p-5 max-w-md w-full border-2 border-black shadow-2xl space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b pb-2">
+              <h3 className="font-black text-sm text-neutral-900">🖼️ બેનર ટેક્સ્ટ એડિટ કરો</h3>
+              <button
+                type="button"
+                onClick={() => setShowBannerEditModal(false)}
+                className="w-8 h-8 rounded-full bg-neutral-100 hover:bg-red-100 text-neutral-700 hover:text-red-700 flex items-center justify-center cursor-pointer"
+                title="બંધ કરો"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
             <div>
               <label className="text-xs font-bold block mb-1">મુખ્ય હેડિંગ (Title):</label>
               <input
@@ -7404,8 +7446,16 @@ export default function App() {
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <button
+                type="button"
                 onClick={() => setShowBannerEditModal(false)}
-                className="bg-[#0B1E48] text-white px-4 py-1.5 rounded-lg text-xs font-black"
+                className="px-4 py-1.5 rounded-lg text-xs font-bold bg-neutral-100 hover:bg-neutral-200 text-neutral-700 cursor-pointer"
+              >
+                બંધ કરો
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowBannerEditModal(false)}
+                className="bg-[#0B1E48] text-white px-4 py-1.5 rounded-lg text-xs font-black cursor-pointer"
               >
                 સાચવો
               </button>
@@ -8213,34 +8263,21 @@ export default function App() {
                 ભરતભાઈ ચૌધરી
               </h1>
               <button
+                type="button"
                 onClick={() => setShowWelcomeModal(false)}
-                className="bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-8 rounded-full shadow-lg transition-transform active:scale-95"
+                className="absolute top-3 right-3 w-8 h-8 rounded-full bg-neutral-100 hover:bg-red-100 text-neutral-600 hover:text-red-700 flex items-center justify-center cursor-pointer"
+                title="બંધ કરો"
               >
-                OK
+                <X className="w-4 h-4" />
+              </button>
+              <button
+                onClick={() => setShowWelcomeModal(false)}
+                className="bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-8 rounded-full shadow-lg transition-transform active:scale-95 cursor-pointer"
+              >
+                OK (બંધ કરો)
               </button>
             </div>
           </div>
-        </div>
-      )}
-
-      {/* ========================================================================= */}
-      {/* MAINTENANCE TOGGLE FOR ADMIN (Floating Action Button) */}
-      {/* ========================================================================= */}
-      {isAdminUnlocked && (
-        <div className="fixed top-20 right-4 z-[9999] flex flex-col gap-2 no-print">
-          <button
-            onClick={() => {
-              const nextSettings = { ...storeSettings, maintenanceEnabled: !storeSettings.maintenanceEnabled };
-              setStoreSettings(nextSettings);
-              saveSettingsToServer(nextSettings);
-            }}
-            className={`px-4 py-3 rounded-2xl font-black text-xs shadow-2xl flex items-center gap-2 transition-all cursor-pointer ${
-              storeSettings.maintenanceEnabled ? 'bg-rose-600 text-white animate-pulse' : 'bg-emerald-600 text-white'
-            }`}
-          >
-            <ShieldCheck className="w-5 h-5" />
-            {storeSettings.maintenanceEnabled ? 'મેન્ટેનન્સ ચાલુ છે (Maintenance ON)' : 'મેન્ટેનન્સ બંધ છે (Maintenance OFF)'}
-          </button>
         </div>
       )}
 
@@ -8350,14 +8387,24 @@ export default function App() {
               <Database className="w-32 h-32 text-orange-500" />
             </div>
             
-            <div className="flex items-center gap-3 border-b pb-4 relative z-10">
-              <div className="w-12 h-12 rounded-2xl bg-orange-100 text-orange-600 flex items-center justify-center">
-                <Database className="w-6 h-6" />
+            <div className="flex items-center justify-between gap-3 border-b pb-4 relative z-10">
+              <div className="flex items-center gap-3">
+                <div className="w-12 h-12 rounded-2xl bg-orange-100 text-orange-600 flex items-center justify-center">
+                  <Database className="w-6 h-6" />
+                </div>
+                <div>
+                  <h3 className="font-black text-lg text-neutral-900">📥 બેકઅપ ઇમ્પોર્ટ કન્ફર્મેશન</h3>
+                  <p className="text-xs text-neutral-500 font-bold">Smart Import & Merge System</p>
+                </div>
               </div>
-              <div>
-                <h3 className="font-black text-lg text-neutral-900">📥 બેકઅપ ઇમ્પોર્ટ કન્ફર્મેશન</h3>
-                <p className="text-xs text-neutral-500 font-bold">Smart Import & Merge System</p>
-              </div>
+              <button
+                type="button"
+                onClick={() => setPendingImportData(null)}
+                className="w-9 h-9 rounded-full bg-neutral-100 hover:bg-red-100 text-neutral-700 hover:text-red-700 flex items-center justify-center cursor-pointer"
+                title="બંધ કરો"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
 
             <div className="grid grid-cols-2 gap-4 relative z-10">

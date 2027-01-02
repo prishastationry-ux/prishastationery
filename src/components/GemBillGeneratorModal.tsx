@@ -176,9 +176,11 @@ export default function GemBillGeneratorModal({
           
           <button
             onClick={onClose}
-            className="text-neutral-400 hover:text-white p-1.5 rounded-xl hover:bg-blue-900 transition-colors"
+            className="bg-white/15 hover:bg-red-600 text-white px-2.5 py-1.5 rounded-xl transition-colors cursor-pointer flex items-center gap-1 text-xs font-black"
+            title="બંધ કરો"
           >
-            <X className="w-6 h-6" />
+            <X className="w-5 h-5" />
+            <span className="hidden sm:inline">બંધ કરો</span>
           </button>
         </div>
 
