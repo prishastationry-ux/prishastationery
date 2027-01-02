@@ -90,6 +90,7 @@ import { BannerSlider } from './components/BannerSlider';
 import { StoryWidget } from './components/StoryWidget';
 import { ProductDetailModal } from './components/ProductDetailModal';
 import { StockPopupModal } from './components/StockPopupModal';
+import { AddStockBatchModal } from './components/AddStockBatchModal';
 import { PosProductPickerModal } from './components/PosProductPickerModal';
 import { BusinessReportsModal, ReportTab } from './components/BusinessReportsModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -98,7 +99,7 @@ import { getItemReviewStats } from './utils/reviewHelper';
 import { RojmelEntry, KhataAccount, KhataTransaction } from './types';
 import { useFirebaseSync, isQuotaExhausted, handleQuotaError, getDeletedIds, saveDeletedIds, removeDeletedId, executeBatchedFirestoreWrites, forceCloudSyncAll, clearAllDeletedIds, safeLocalStorageSet, mergeProductsByTimestamp } from './hooks/useFirebaseSync';
 import { idbSet } from './lib/idbStore';
-import { fmtFixed, safeNum } from './lib/numberUtils';
+import { fmtCurrencyClean, fmtFixed, safeNum } from './lib/numberUtils';
 import { recordStockChanges } from './lib/stockLedger';
 import {
   deleteFileFromCloudStorage,
@@ -619,6 +620,7 @@ export default function App() {
   const [showGemBillModal, setShowGemBillModal] = useState<boolean>(false);
   const [showMultiQuotationModal, setShowMultiQuotationModal] = useState<boolean>(false);
   const [showStockPopupModal, setShowStockPopupModal] = useState<boolean>(false);
+  const [stockBatchProduct, setStockBatchProduct] = useState<ProductItem | null>(null);
   const [selectedProductForModal, setSelectedProductForModal] = useState<ProductItem | null>(null);
 
   const [rojmelEntries, setRojmelEntries] = useFirebaseSync<RojmelEntry[]>('rojmel', 'prisha_rojmel_v1', []);
@@ -807,7 +809,11 @@ export default function App() {
         (it.productId ? productByIdMap.get(it.productId) : undefined) ||
         (it.name ? productByNameMap.get(String(it.name).trim().toLowerCase()) : undefined) ||
         (cleanName ? productByNameMap.get(cleanName) : undefined);
-      if (prod && typeof prod.costPrice === 'number' && !isNaN(prod.costPrice) && prod.costPrice > 0) {
+      const snapshotCost = safeNum(it.costPrice);
+      if (snapshotCost > 0) {
+        matchedAnyCost = true;
+        itemsProfit += (salePrice - snapshotCost) * qty;
+      } else if (prod && typeof prod.costPrice === 'number' && !isNaN(prod.costPrice) && prod.costPrice > 0) {
         matchedAnyCost = true;
         const isLoose = Boolean(it.isLoose || (it.name && String(it.name).includes('(છૂટક)')));
         const unitCost = getEffectiveCostPrice(prod, isLoose);
@@ -2144,6 +2150,7 @@ export default function App() {
           name: c.product.nameGu,
           qty: c.quantity,
           price: c.product.price,
+          costPrice: safeNum(c.product.costPrice) > 0 ? Number(fmtFixed(safeNum(c.product.costPrice))) : undefined,
           unit: c.product.unit,
           productId: c.product.id,
           hsnCode: c.product.hsnCode || detected.hsnCode,
@@ -2717,6 +2724,73 @@ export default function App() {
     showToast(`✅ સ્ટોક અપડેટ થયો (${validStock})`);
   };
 
+  const handleOpenStockBatch = (item: ProductItem, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    if (isAdminUnlocked) {
+      setStockBatchProduct(item);
+    } else {
+      promptSecurityPassword(
+        `નવો સ્ટોક & સરેરાશ ભાવ: ${item.nameGu}`,
+        'નવો સ્ટોક બેચ ઉમેરવા પાસવર્ડ દાખલ કરો',
+        () => {
+          setStockBatchProduct(item);
+        }
+      );
+    }
+  };
+
+  const handleConfirmStockBatch = (payload: {
+    productId: string;
+    newStock: number;
+    newCostPrice: number;
+    newSellingPrice: number;
+    newLooseCostPrice?: number;
+    addedQty: number;
+    incomingUnitCost: number;
+    mode: 'weighted_avg' | 'replace' | 'keep_old';
+    note?: string;
+    purchaseRecord?: Omit<PurchaseRecord, 'id'>;
+    historyEntry: NonNullable<ProductItem['costHistory']>[number];
+  }) => {
+    const existing = currentPosItems.find(p => p.id === payload.productId);
+    if (!existing) return;
+
+    const unitLabel = existing.unit || 'નંગ';
+    const modeLabel = payload.mode === 'weighted_avg' ? 'સરેરાશ' : payload.mode === 'replace' ? 'નવો ભાવ' : 'જૂનો ભાવ';
+    const logReason = `નવો બેચ (+${fmtCurrencyClean(payload.addedQty)} @ ₹${fmtCurrencyClean(payload.incomingUnitCost)} → ${modeLabel} ₹${fmtCurrencyClean(payload.newCostPrice)})`;
+
+    applyInventoryUpdate(
+      prev =>
+        prev.map(p => {
+          if (p.id !== payload.productId) return p;
+          const prevHistory = Array.isArray(p.costHistory) ? p.costHistory : [];
+          return {
+            ...p,
+            stock: payload.newStock,
+            costPrice: payload.newCostPrice,
+            price: payload.newSellingPrice,
+            looseCostPrice: payload.newLooseCostPrice !== undefined ? payload.newLooseCostPrice : p.looseCostPrice,
+            costHistory: [payload.historyEntry, ...prevHistory].slice(0, 15),
+            updatedAt: Date.now()
+          };
+        }),
+      { reason: logReason, refNo: payload.note ? payload.note.slice(0, 30) : undefined }
+    );
+
+    if (payload.purchaseRecord) {
+      const newPurchase: PurchaseRecord = {
+        id: `pur-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        ...payload.purchaseRecord
+      };
+      getActivePurchasesSetter()(prev => [newPurchase, ...prev]);
+    }
+
+    setStockBatchProduct(null);
+    showToast(
+      `✅ "${existing.nameGu}" સ્ટોક: ${fmtCurrencyClean(payload.newStock)} ${unitLabel} | નવો ખરીદ ભાવ: ₹${fmtCurrencyClean(payload.newCostPrice)}`
+    );
+  };
+
   // SAVE EDITED ORDER
   const handleSaveOrderEdit = (updatedOrder: OrderRecord) => {
     getActiveOrdersSetter()(prev => prev.map(o => (o.id === updatedOrder.id ? updatedOrder : o)));
@@ -3147,10 +3221,15 @@ export default function App() {
       items: billItems.map(b => {
         const prod = b.productId ? currentPosItems.find(p => p.id === b.productId) : undefined;
         const detected = detectHsnAndGst(b.name, prod?.category);
+        const isLoose = Boolean(b.isLoose || b.name.includes('(છૂટક)'));
+        const effectiveCost = prod && safeNum(prod.costPrice) > 0
+          ? Number(fmtFixed(getEffectiveCostPrice(prod, isLoose)))
+          : undefined;
         return {
           name: b.name,
           qty: b.qty,
           price: b.price,
+          costPrice: effectiveCost,
           unit: b.unit,
           productId: b.productId,
           isLoose: Boolean(b.isLoose),
@@ -4322,11 +4401,11 @@ export default function App() {
                               </span>
                               <button
                                 type="button"
-                                onClick={(e) => modifyStock(item.id, 10, e)}
-                                className="bg-emerald-600 hover:bg-emerald-700 text-white px-2 py-0.5 rounded-md text-[10px] font-black shadow-xs cursor-pointer"
-                                title="સ્ટોક ૧૦ ઉમેરો"
+                                onClick={(e) => handleOpenStockBatch(item, e)}
+                                className="bg-blue-700 hover:bg-blue-800 text-white px-2 py-0.5 rounded-md text-[10px] font-black shadow-xs cursor-pointer"
+                                title="અલગ ભાવે નવો સ્ટોક ઉમેરો (ઓટો સરેરાશ)"
                               >
-                                +10 ભરો
+                                +બેચ
                               </button>
                             </>
                           ) : (
@@ -4336,9 +4415,21 @@ export default function App() {
                           )}
                         </div>
                       ) : (
-                        <span className="text-neutral-800 bg-white/95 px-2 py-0.5 rounded-md border border-neutral-300 font-extrabold backdrop-blur-xs">
-                          સ્ટોક: {item.stock} {item.unit || 'નંગ'}
-                        </span>
+                        <div className="flex items-center gap-1">
+                          <span className="text-neutral-800 bg-white/95 px-2 py-0.5 rounded-md border border-neutral-300 font-extrabold backdrop-blur-xs">
+                            સ્ટોક: {item.stock} {item.unit || 'નંગ'}
+                          </span>
+                          {isAdminUnlocked && (
+                            <button
+                              type="button"
+                              onClick={(e) => handleOpenStockBatch(item, e)}
+                              className="bg-emerald-600 hover:bg-emerald-700 text-white px-1.5 py-0.5 rounded-md text-[10px] font-black shadow-xs cursor-pointer"
+                              title="નવો સ્ટોક & સરેરાશ ભાવ ઉમેરો"
+                            >
+                              +બેચ
+                            </button>
+                          )}
+                        </div>
                       )}
                     </div>
                   </div>
@@ -6149,6 +6240,17 @@ export default function App() {
                           >
                             +
                           </button>
+
+                          {!item.isService && (
+                            <button
+                              type="button"
+                              onClick={e => handleOpenStockBatch(item, e)}
+                              className="px-2 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-md font-black text-[10px] cursor-pointer whitespace-nowrap shadow-2xs"
+                              title="નવો સ્ટોક & સરેરાશ ખરીદ ભાવ ઉમેરો"
+                            >
+                              +બેચ
+                            </button>
+                          )}
                         </div>
                       </td>
 
@@ -6929,6 +7031,17 @@ export default function App() {
                           ⚠️ સ્ટોક ૦ છે જેથી કાર્ડ પર &quot;❌ ખલાસ&quot; દેખાય છે. સ્ટોક ઉમેરવા ઉપર 10 કે 25 બટન દબાવો.
                         </p>
                       )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const target = currentPosItems.find(p => p.id === editingItem.id) || editingItem;
+                          setEditingItem(null);
+                          setStockBatchProduct(target);
+                        }}
+                        className="mt-2 w-full py-1.5 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-black shadow-2xs cursor-pointer flex items-center justify-center gap-1.5"
+                      >
+                        <span>📦 અલગ ભાવે નવો સ્ટોક આવ્યો છે? (+ નવો બેચ &amp; સરેરાશ ભાવ)</span>
+                      </button>
                     </div>
                   )}
                 </div>
@@ -8434,9 +8547,18 @@ export default function App() {
           );
           showToast(`✅ સ્ટોક સફળતાપૂર્વક અપડેટ થયો (${newStock})`);
         }}
+        onAddBatch={(prod) => setStockBatchProduct(prod)}
         showToast={showToast}
         storeSettings={activeStoreSettings}
         isAdminUnlocked={isAdminUnlocked}
+      />
+
+      {/* ADD STOCK BATCH + WEIGHTED AVERAGE COST MODAL */}
+      <AddStockBatchModal
+        isOpen={Boolean(stockBatchProduct)}
+        product={stockBatchProduct}
+        onClose={() => setStockBatchProduct(null)}
+        onConfirm={handleConfirmStockBatch}
       />
 
       {/* SALES, PRODUCT REORDER & BAZAAR MARKET PRINT SHEET MODAL */}

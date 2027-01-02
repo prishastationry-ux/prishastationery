@@ -159,11 +159,14 @@ export const CaAuditModal: React.FC<CaAuditModalProps> = ({
       );
       const isLoose = Boolean(it.isLoose || (it.name && String(it.name).includes('(છૂટક)')));
       const boxPacking = safeNum(prod?.boxPackingQty, 10) || 10;
-      const unitCost = safeNum(prod?.costPrice) > 0
-        ? (isLoose
-            ? (safeNum(prod?.looseCostPrice) > 0 ? safeNum(prod?.looseCostPrice) : safeNum(prod?.costPrice) / boxPacking)
-            : safeNum(prod?.costPrice))
-        : safeNum(it.price) * 0.7;
+      const snapshotCost = safeNum(it.costPrice);
+      const unitCost = snapshotCost > 0
+        ? snapshotCost
+        : safeNum(prod?.costPrice) > 0
+          ? (isLoose
+              ? (safeNum(prod?.looseCostPrice) > 0 ? safeNum(prod?.looseCostPrice) : safeNum(prod?.costPrice) / boxPacking)
+              : safeNum(prod?.costPrice))
+          : safeNum(it.price) * 0.7;
       return c + unitCost * safeNum(it.qty, 1);
     }, 0);
     return sum + cost;

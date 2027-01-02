@@ -240,11 +240,14 @@ export const BusinessReportsModal: React.FC<BusinessReportsModalProps> = ({
             const prod = findProduct(it.productId, it.name);
             const isLoose = Boolean(it.isLoose || (it.name && String(it.name).includes('(છૂટક)')));
             const boxPacking = prod?.boxPackingQty || 10;
-            const unitCost = prod && Number(prod.costPrice) > 0
-              ? (isLoose
-                  ? (typeof prod.looseCostPrice === 'number' && prod.looseCostPrice > 0 ? prod.looseCostPrice : Number(prod.costPrice) / boxPacking)
-                  : Number(prod.costPrice))
-              : 0;
+            const snapshotCost = Number(it.costPrice) || 0;
+            const unitCost = snapshotCost > 0
+              ? snapshotCost
+              : prod && Number(prod.costPrice) > 0
+                ? (isLoose
+                    ? (typeof prod.looseCostPrice === 'number' && prod.looseCostPrice > 0 ? prod.looseCostPrice : Number(prod.costPrice) / boxPacking)
+                    : Number(prod.costPrice))
+                : 0;
             costTotal += unitCost * qty;
             qtyTotal += qty;
             return `${it.name || 'Item'} × ${qty} (₹${rate})`;
@@ -333,11 +336,14 @@ export const BusinessReportsModal: React.FC<BusinessReportsModalProps> = ({
         const qty = Number(it.qty) || 0;
         const rate = Number(it.price) || 0;
         const boxPacking = prod?.boxPackingQty || 10;
-        const effectiveCost = prod && Number(prod.costPrice) > 0
-          ? (isLoose
-              ? (typeof prod.looseCostPrice === 'number' && prod.looseCostPrice > 0 ? prod.looseCostPrice : Number(prod.costPrice) / boxPacking)
-              : Number(prod.costPrice))
-          : 0;
+        const snapshotCost = Number(it.costPrice) || 0;
+        const effectiveCost = snapshotCost > 0
+          ? snapshotCost
+          : prod && Number(prod.costPrice) > 0
+            ? (isLoose
+                ? (typeof prod.looseCostPrice === 'number' && prod.looseCostPrice > 0 ? prod.looseCostPrice : Number(prod.costPrice) / boxPacking)
+                : Number(prod.costPrice))
+            : 0;
 
         if (!map.has(key)) {
           map.set(key, {

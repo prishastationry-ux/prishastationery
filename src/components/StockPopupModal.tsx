@@ -8,7 +8,7 @@ import {
   isOnlineOrder,
   StockAuditEntry
 } from '../lib/stockLedger';
-import { fmtFixed } from '../lib/numberUtils';
+import { fmtCurrencyClean, fmtFixed } from '../lib/numberUtils';
 
 interface StockPopupModalProps {
   isOpen: boolean;
@@ -18,6 +18,7 @@ interface StockPopupModalProps {
   storeKey?: string;
   storeLabel?: string;
   onUpdateStock: (productId: string, newStock: number) => void;
+  onAddBatch?: (product: ProductItem) => void;
   showToast: (msg: string) => void;
   storeSettings: StoreSettings;
   isAdminUnlocked: boolean;
@@ -33,8 +34,10 @@ export const StockPopupModal: React.FC<StockPopupModalProps> = ({
   storeKey = 'prisha_products_v4',
   storeLabel = 'જનરલ સ્ટોર',
   onUpdateStock,
+  onAddBatch,
   showToast,
-  storeSettings
+  storeSettings,
+  isAdminUnlocked
 }) => {
   const [activeTab, setActiveTab] = useState<StockModalTab>('live');
   const [searchQuery, setSearchQuery] = useState('');
@@ -356,11 +359,11 @@ export const StockPopupModal: React.FC<StockPopupModalProps> = ({
                           </td>
 
                           <td className="p-3 text-center font-mono text-rose-600 font-bold">
-                            ₹{fmtFixed(cost, 0)}
+                            ₹{fmtCurrencyClean(cost)}
                           </td>
 
                           <td className="p-3 text-center font-mono text-emerald-700 font-bold">
-                            ₹{fmtFixed(price, 0)}
+                            ₹{fmtCurrencyClean(price)}
                           </td>
 
                           <td className="p-3 text-center">
@@ -400,6 +403,16 @@ export const StockPopupModal: React.FC<StockPopupModalProps> = ({
                                 >
                                   +
                                 </button>
+                                {isAdminUnlocked && onAddBatch && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onAddBatch(p)}
+                                    className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-black shadow-2xs cursor-pointer ml-0.5 whitespace-nowrap"
+                                    title="નવા ભાવે નવો સ્ટોક ઉમેરો (ઓટો સરેરાશ)"
+                                  >
+                                    +બેચ
+                                  </button>
+                                )}
                               </div>
                             )}
                           </td>
@@ -514,6 +527,16 @@ export const StockPopupModal: React.FC<StockPopupModalProps> = ({
                                   >
                                     +
                                   </button>
+                                  {isAdminUnlocked && onAddBatch && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onAddBatch(prod)}
+                                      className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-black cursor-pointer ml-0.5 whitespace-nowrap"
+                                      title="નવા ભાવે નવો સ્ટોક ઉમેરો (ઓટો સરેરાશ)"
+                                    >
+                                      +બેચ
+                                    </button>
+                                  )}
                                 </div>
                               ) : (
                                 <span className="text-[10px] font-bold text-neutral-400">યાદીમાં નથી</span>

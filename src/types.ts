@@ -47,6 +47,21 @@ export interface ProductItem {
   looseCostPrice?: number; // છૂટક ૧ નંગનો ખરીદ ભાવ
   boxUnit?: string; // e.g. "બોક્સ", "પેકેટ"
   looseUnit?: string; // e.g. "નંગ"
+
+  // Stock-In Batch Cost Averaging History (નવો સ્ટોક / સરેરાશ ભાવ હિસ્ટ્રી)
+  costHistory?: Array<{
+    id: string;
+    at: number;
+    oldStock: number;
+    oldCost: number;
+    addedQty: number;
+    newBatchCost: number;
+    newStock: number;
+    avgCost: number;
+    sellingPrice: number;
+    mode: 'weighted_avg' | 'replace' | 'keep_old';
+    note?: string;
+  }>;
 }
 
 export interface CartItem {
@@ -59,6 +74,7 @@ export interface BillItem {
   name: string;
   qty: number;
   price: number;
+  costPrice?: number; // ખરીદ ભાવ (બિલ બનાવતી વખતેનો — જૂના બિલનો નફો ક્યારેય ન બદલાય)
   total?: number;
   unit?: string;
   productId?: string;
